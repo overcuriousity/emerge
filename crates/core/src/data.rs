@@ -4,7 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::units::{GoodId, NeedId, Qty, RecipeId};
+use crate::object::{ObjectTypeDef, ProcessDef};
+use crate::station::{Pos, Station};
+use crate::units::{GoodId, NeedId, ObjectTypeId, Qty, RecipeId};
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
 pub enum DataError {
@@ -189,9 +191,14 @@ pub struct Catalogue {
     pub needs: Vec<NeedDef>,
     pub goods: Vec<GoodDef>,
     pub recipes: Vec<RecipeDef>,
+    #[serde(default)]
+    pub objects: Vec<ObjectTypeDef>,
 }
 
 impl Catalogue {
+    pub fn object(&self, key: &str) -> Option<ObjectTypeId> {
+        self.objects.iter().position(|o| o.key == key).map(|i| ObjectTypeId(i as u16))
+    }
     pub fn good(&self, key: &str) -> Option<GoodId> {
         self.goods.iter().position(|g| g.key == key).map(|i| GoodId(i as u16))
     }
@@ -212,6 +219,52 @@ struct RawCatalogue {
     good: Vec<RawGood>,
     #[serde(default)]
     recipe: Vec<RawRecipe>,
+    #[serde(default)]
+    object: Vec<RawObject>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawObject {
+    key: String,
+    #[serde(default)]
+    process: Vec<RawProcess>,
+    #[serde(default)]
+    input_cap: f64,
+    #[serde(default)]
+    output_cap: f64,
+    #[serde(default)]
+    storage: f64,
+    #[serde(default)]
+    need_effects: Vec<RawEffect>,
+    #[serde(default)]
+    accepts: Vec<String>,
+    #[serde(default)]
+    users: u32,
+    #[serde(default)]
+    wear_per_day: f64,
+    #[serde(default)]
+    repair: Vec<RawAmount>,
+    #[serde(default)]
+    vents_to_air: Vec<String>,
+    #[serde(default)]
+    draws_from_air: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProcess {
+    minutes: u32,
+    #[serde(default)]
+    power: f64,
+    #[serde(default)]
+    inputs: Vec<RawAmount>,
+    #[serde(default)]
+    outputs: Vec<RawAmount>,
+    #[serde(default)]
+    damage_chance: f64,
+    #[serde(default)]
+    damage: f64,
 }
 
 #[derive(Deserialize)]
@@ -353,31 +406,87 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         if r.minutes == 0 {
             return Err(invalid(F, entry, "minutes must be at least 1"));
         }
-        let resolve = |amounts: &[RawAmount]| -> Result<Vec<(GoodId, Qty)>, DataError> {
-            amounts
-                .iter()
-                .map(|a| {
-                    let id = good_id(&a.good).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: a.good.clone() })?;
-                    if !a.qty.is_finite() || a.qty <= 0.0 {
-                        return Err(invalid(F, entry.clone(), "qty must be above 0"));
-                    }
-                    Ok((id, Qty::from_f64(a.qty)))
-                })
-                .collect()
-        };
-        let inputs = resolve(&r.inputs)?;
-        let outputs = resolve(&r.outputs)?;
-        for side in [&inputs, &outputs] {
-            let mut goods: Vec<GoodId> = side.iter().map(|(g, _)| *g).collect();
-            goods.sort();
-            if goods.windows(2).any(|pair| pair[0] == pair[1]) {
-                return Err(invalid(F, entry, "lists the same good twice on one side; give it once with the total"));
-            }
-        }
+        let inputs = resolve_amounts(F, &entry, &r.inputs, &goods)?;
+        let outputs = resolve_amounts(F, &entry, &r.outputs, &goods)?;
         recipes.push(RecipeDef { key: r.key.clone(), minutes: r.minutes, inputs, outputs });
     }
 
-    Ok(Catalogue { needs, goods, recipes })
+    let mut objects: Vec<ObjectTypeDef> = Vec::with_capacity(raw.object.len());
+    for o in &raw.object {
+        let entry = format!("object {}", o.key);
+        if objects.iter().any(|d| d.key == o.key) {
+            return Err(invalid(F, entry, "duplicate key"));
+        }
+        if ![o.input_cap, o.output_cap, o.storage, o.wear_per_day].into_iter().all(ok_rate) {
+            return Err(invalid(F, entry, "input_cap, output_cap, storage and wear_per_day must be non-negative numbers"));
+        }
+        let mut processes = Vec::with_capacity(o.process.len());
+        for p in &o.process {
+            if p.minutes == 0 {
+                return Err(invalid(F, entry, "a process needs minutes of at least 1"));
+            }
+            if !p.power.is_finite() || !(0.0..=1.0).contains(&p.damage_chance) || !(0.0..=1.0).contains(&p.damage) {
+                return Err(invalid(F, entry, "power must be a number, damage_chance and damage between 0 and 1"));
+            }
+            processes.push(ProcessDef {
+                inputs: resolve_amounts(F, &entry, &p.inputs, &goods)?,
+                outputs: resolve_amounts(F, &entry, &p.outputs, &goods)?,
+                minutes: p.minutes,
+                power: p.power,
+                damage_chance: p.damage_chance,
+                damage: p.damage,
+            });
+        }
+        let mut need_effects = Vec::with_capacity(o.need_effects.len());
+        for e in &o.need_effects {
+            let id = need_id(&e.need).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: e.need.clone() })?;
+            if !ok_rate(e.fill) {
+                return Err(invalid(F, entry, "fill must be a non-negative number"));
+            }
+            need_effects.push((id, e.fill));
+        }
+        let keys = |list: &[String]| -> Result<Vec<GoodId>, DataError> {
+            list.iter().map(|k| good_id(k).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: k.clone() })).collect()
+        };
+        objects.push(ObjectTypeDef {
+            key: o.key.clone(),
+            processes,
+            input_cap: Qty::from_f64(o.input_cap),
+            output_cap: Qty::from_f64(o.output_cap),
+            storage: Qty::from_f64(o.storage),
+            need_effects,
+            accepts: keys(&o.accepts)?,
+            users: o.users,
+            wear_per_day: o.wear_per_day,
+            repair: resolve_amounts(F, &entry, &o.repair, &goods)?,
+            vents_to_air: keys(&o.vents_to_air)?,
+            draws_from_air: keys(&o.draws_from_air)?,
+        });
+    }
+    if objects.len() > u16::MAX as usize {
+        return Err(invalid(F, "object", "too many object types"));
+    }
+
+    Ok(Catalogue { needs, goods, recipes, objects })
+}
+
+/// Resolves a list of amounts to IDs: every good known, every quantity above 0, no good twice.
+fn resolve_amounts(file: &'static str, entry: &str, amounts: &[RawAmount], goods: &[GoodDef]) -> Result<Vec<(GoodId, Qty)>, DataError> {
+    let mut out = Vec::with_capacity(amounts.len());
+    for a in amounts {
+        let id = goods.iter().position(|g| g.key == a.good).map(|i| GoodId(i as u16));
+        let id = id.ok_or_else(|| DataError::UnknownKey { file, entry: entry.to_string(), key: a.good.clone() })?;
+        if !a.qty.is_finite() || a.qty <= 0.0 {
+            return Err(invalid(file, entry, "qty must be above 0"));
+        }
+        out.push((id, Qty::from_f64(a.qty)));
+    }
+    let mut ids: Vec<GoodId> = out.iter().map(|(g, _)| *g).collect();
+    ids.sort();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(invalid(file, entry, "lists the same good twice on one side; give it once with the total"));
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- scenario
@@ -399,11 +508,87 @@ pub struct Scenario {
     pub endowment: Vec<(GoodId, Qty)>,
     pub sources: Vec<SourceDef>,
     pub known_recipes: Vec<RecipeId>,
+    /// The station map; empty for a world without space.
+    #[serde(default)]
+    pub map: String,
+    #[serde(default)]
+    pub objects: Vec<ObjectPlacement>,
+    #[serde(default)]
+    pub rooms: Vec<RoomSetup>,
+    /// What the station air holds at the start.
+    #[serde(default)]
+    pub air: Vec<(GoodId, Qty)>,
+    /// Agent `i` starts at `agent_start[i % len]`; empty means `Pos { x: 0, y: 0 }`.
+    #[serde(default)]
+    pub agent_start: Vec<Pos>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObjectPlacement {
+    pub kind: ObjectTypeId,
+    pub pos: Pos,
+    /// Index of the owning agent.
+    pub owner: Option<u32>,
+    pub on: bool,
+    pub inputs: Vec<(GoodId, Qty)>,
+    pub outputs: Vec<(GoodId, Qty)>,
+    pub stored: Vec<(GoodId, Qty)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoomSetup {
+    /// Any floor tile of the room.
+    pub at: Pos,
+    pub owner: Option<u32>,
+}
+
+impl Scenario {
+    /// The station the map describes. The map was checked when the scenario was parsed.
+    pub fn station(&self) -> Result<Station, DataError> {
+        if self.map.trim().is_empty() { Ok(Station::default()) } else { Station::parse(&self.map) }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPlacement {
+    kind: String,
+    pos: Pos,
+    owner: Option<u32>,
+    #[serde(default = "yes")]
+    on: bool,
+    #[serde(default)]
+    inputs: Vec<RawAmount>,
+    #[serde(default)]
+    outputs: Vec<RawAmount>,
+    #[serde(default)]
+    stored: Vec<RawAmount>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRoomSetup {
+    at: Pos,
+    owner: Option<u32>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawScenario {
+    #[serde(default)]
+    map: String,
+    #[serde(default)]
+    object: Vec<RawPlacement>,
+    #[serde(default)]
+    room: Vec<RawRoomSetup>,
+    #[serde(default)]
+    air: Vec<RawAmount>,
+    #[serde(default)]
+    agent_start: Vec<Pos>,
     agents: u32,
     start_fill: f64,
     #[serde(default)]
@@ -469,5 +654,74 @@ pub fn parse_scenario(text: &str, cat: &Catalogue) -> Result<Scenario, DataError
         });
     }
 
-    Ok(Scenario { agents: raw.agents, start_fill: raw.start_fill, endowment, sources, known_recipes })
+    let mut sc = Scenario {
+        agents: raw.agents,
+        start_fill: raw.start_fill,
+        endowment,
+        sources,
+        known_recipes,
+        map: raw.map.clone(),
+        objects: Vec::new(),
+        rooms: Vec::new(),
+        air: Vec::new(),
+        agent_start: raw.agent_start.clone(),
+    };
+    let station = sc.station()?;
+    let has_map = !station.rooms.is_empty();
+    let on_floor = |p: Pos| station.room_at(p).is_some();
+    let owner_ok = |entry: &str, owner: Option<u32>| match owner {
+        Some(o) if o >= raw.agents => Err(invalid(F, entry, format!("owner {o} is not an agent (there are {})", raw.agents))),
+        _ => Ok(()),
+    };
+    let amounts = |entry: &str, list: &[RawAmount]| -> Result<Vec<(GoodId, Qty)>, DataError> {
+        list.iter()
+            .map(|a| {
+                if !ok_rate(a.qty) {
+                    return Err(invalid(F, entry, "qty must be a non-negative number"));
+                }
+                Ok((good(entry, &a.good)?, Qty::from_f64(a.qty)))
+            })
+            .collect()
+    };
+    if has_map && sc.agent_start.is_empty() {
+        return Err(invalid(F, "agent_start", "a scenario with a map needs at least one start position"));
+    }
+    for p in &sc.agent_start {
+        if has_map && !on_floor(*p) {
+            return Err(invalid(F, "agent_start", format!("({}, {}) is not floor", p.x, p.y)));
+        }
+    }
+    for (i, r) in raw.room.iter().enumerate() {
+        let entry = format!("room {i}");
+        if !on_floor(r.at) {
+            return Err(invalid(F, entry, format!("({}, {}) is not floor", r.at.x, r.at.y)));
+        }
+        owner_ok(&entry, r.owner)?;
+        sc.rooms.push(RoomSetup { at: r.at, owner: r.owner });
+    }
+    for (i, o) in raw.object.iter().enumerate() {
+        let entry = format!("object {i} ({})", o.kind);
+        let kind = cat.object(&o.kind).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: o.kind.clone() })?;
+        if !on_floor(o.pos) {
+            return Err(invalid(F, entry, format!("({}, {}) is not floor", o.pos.x, o.pos.y)));
+        }
+        if sc.objects.iter().any(|p: &ObjectPlacement| p.pos == o.pos) {
+            return Err(invalid(F, entry, format!("another object already stands at ({}, {})", o.pos.x, o.pos.y)));
+        }
+        owner_ok(&entry, o.owner)?;
+        sc.objects.push(ObjectPlacement {
+            kind,
+            pos: o.pos,
+            owner: o.owner,
+            on: o.on,
+            inputs: amounts(&entry, &o.inputs)?,
+            outputs: amounts(&entry, &o.outputs)?,
+            stored: amounts(&entry, &o.stored)?,
+        });
+    }
+    if sc.objects.len() > u32::MAX as usize {
+        return Err(invalid(F, "object", "too many objects"));
+    }
+    sc.air = amounts("air", &raw.air)?;
+    Ok(sc)
 }

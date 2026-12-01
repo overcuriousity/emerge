@@ -170,6 +170,31 @@ impl Simulation {
         if w.sources.iter().enumerate().any(|(i, s)| s.id.0 as usize != i || s.good.index() >= goods) {
             return bad("a source does not match the catalogue");
         }
+        let rooms = w.station.rooms.len();
+        let room_ok = |r: Option<crate::station::RoomId>| r.is_none_or(|r| r.index() < rooms);
+        let agent_ok = |a: Option<AgentId>| a.is_none_or(|a| a.index() < n);
+        if w.station.tiles.len() != w.station.width as usize * w.station.height as usize
+            || w.station.rooms.iter().enumerate().any(|(i, r)| r.id.index() != i || !agent_ok(r.owner))
+        {
+            return bad("the station map does not fit together");
+        }
+        if w.agents.iter().any(|a| !room_ok(a.room)) {
+            return bad("an agent is in a room that does not exist");
+        }
+        if w.floor.len() != rooms || w.floor.iter().any(|f| f.len() != goods) || w.air.len() != goods {
+            return bad("the floors or the air do not match the station and the catalogue");
+        }
+        for (i, o) in w.objects.iter().enumerate() {
+            if o.id.index() != i
+                || o.kind.index() >= w.catalogue.objects.len()
+                || [&o.inputs, &o.outputs, &o.stored].iter().any(|v| v.len() != goods)
+                || !room_ok(o.room)
+                || !agent_ok(o.owner)
+                || o.users.iter().any(|u| u.index() >= n)
+            {
+                return bad("an object does not match the catalogue or the station");
+            }
+        }
         if sim.queue.iter().any(|Reverse((_, _, id))| id.index() >= n) {
             return bad("the wake-up queue names an agent that does not exist");
         }

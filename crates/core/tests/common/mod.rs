@@ -30,3 +30,43 @@ pub fn build_with(seed: u64, brain: BrainKind, edit: impl FnOnce(&mut Scenario, 
 pub fn build(seed: u64, brain: BrainKind) -> Simulation {
     build_with(seed, brain, |_, _| {})
 }
+
+/// Frozen station fixtures for the stage 2 tests.
+pub const STATION_CATALOGUE: &str = include_str!("../fixtures/station-catalogue.toml");
+pub const STATION_SCENARIO: &str = include_str!("../fixtures/station-scenario.toml");
+
+pub fn station_catalogue() -> Catalogue {
+    parse_catalogue(STATION_CATALOGUE).unwrap()
+}
+
+pub fn station_scenario(cat: &Catalogue) -> Scenario {
+    parse_scenario(STATION_SCENARIO, cat).unwrap()
+}
+
+/// The station fixture after letting the caller edit catalogue, scenario and settings.
+pub fn build_station_with(seed: u64, brain: BrainKind, edit: impl FnOnce(&mut Catalogue, &mut Scenario, &mut Settings)) -> Simulation {
+    let mut settings = parse_settings(SETTINGS).unwrap();
+    let mut catalogue = station_catalogue();
+    let mut scenario = station_scenario(&catalogue);
+    edit(&mut catalogue, &mut scenario, &mut settings);
+    Simulation::new(settings, catalogue, &scenario, seed, brain)
+}
+
+pub fn build_station(seed: u64, brain: BrainKind) -> Simulation {
+    build_station_with(seed, brain, |_, _, _| {})
+}
+
+pub fn good(cat: &Catalogue, key: &str) -> GoodId {
+    cat.good(key).unwrap()
+}
+
+/// The first object of a type.
+pub fn object_of(w: &World, key: &str) -> ObjectId {
+    let kind = w.catalogue.object(key).unwrap();
+    w.objects.iter().find(|o| o.kind == kind).unwrap().id
+}
+
+/// Same as `Pos { x, y }`.
+pub fn at(x: u16, y: u16) -> Pos {
+    Pos { x, y }
+}

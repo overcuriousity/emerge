@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::data::{Catalogue, NeedKind, Scenario, Settings};
 use crate::needs::Needs;
-use crate::units::{AgentId, DAY, GoodId, Minutes, NeedId, Qty, RecipeId, SourceId};
+use crate::object::Object;
+use crate::station::{Pos, RoomId, Station};
+use crate::units::{AgentId, DAY, GoodId, Minutes, NeedId, ObjectId, Qty, RecipeId, SourceId};
 
 /// The one random generator of a simulation. Everything random draws from it, in a fixed order.
 pub type SimRng = rand_chacha::ChaCha8Rng;
@@ -39,6 +41,11 @@ pub struct Agent {
     pub known_recipes: Vec<RecipeId>,
     pub alive: bool,
     pub died_of: Option<NeedId>,
+    /// The tile the agent stands on; while walking, the end of the last leg finished.
+    #[serde(default)]
+    pub pos: Pos,
+    #[serde(default)]
+    pub room: Option<RoomId>,
 }
 
 /// A stand-in for a producing machine: it refills by itself up to a cap.
@@ -91,6 +98,22 @@ pub struct World {
     pub agents: Vec<Agent>,
     pub sources: Vec<Source>,
     pub ledger: Ledger,
+    #[serde(default)]
+    pub station: Station,
+    #[serde(default)]
+    pub objects: Vec<Object>,
+    /// Goods lying on the floor, per room, indexed by `GoodId`.
+    #[serde(default)]
+    pub floor: Vec<Vec<Qty>>,
+    /// The station's shared air, per good.
+    #[serde(default)]
+    pub air: Vec<Qty>,
+    /// Whether the power grid is up.
+    #[serde(default)]
+    pub grid_up: bool,
+    /// The moment the infrastructure was last brought up to date.
+    #[serde(default)]
+    pub last_tick: Minutes,
 }
 
 impl World {
@@ -101,6 +124,14 @@ impl World {
         // Settings are validated to be non-negative and finite, so these cannot fail.
         let iq = Normal::new(settings.iq_mean, settings.iq_sd).expect("validated settings");
         let other = Normal::new(settings.trait_mean, settings.trait_sd).expect("validated settings");
+
+        // The scenario was checked when it was parsed; a hand-built one with a broken map gets an empty station.
+        let mut station = scenario.station().unwrap_or_default();
+        for setup in &scenario.rooms {
+            if let Some(r) = station.room_at(setup.at) {
+                station.rooms[r.index()].owner = setup.owner.map(AgentId);
+            }
+        }
 
         let mut agents = Vec::with_capacity(scenario.agents as usize);
         for i in 0..scenario.agents {
@@ -125,7 +156,11 @@ impl World {
                 known_recipes: scenario.known_recipes.clone(),
                 alive: true,
                 died_of: None,
+                pos: if scenario.agent_start.is_empty() { Pos::default() } else { scenario.agent_start[i as usize % scenario.agent_start.len()] },
+                room: None,
             });
+            let agent = agents.last_mut().expect("just pushed");
+            agent.room = station.room_at(agent.pos);
         }
 
         let mut sources = Vec::with_capacity(scenario.sources.len());
@@ -144,7 +179,42 @@ impl World {
             });
         }
 
-        World { now: Minutes(0), settings, catalogue, agents, sources, ledger }
+        let mut objects = Vec::with_capacity(scenario.objects.len());
+        for (i, p) in scenario.objects.iter().enumerate() {
+            let mut fill = |list: &[(GoodId, Qty)]| {
+                let mut v = vec![Qty::ZERO; goods];
+                for (good, qty) in list {
+                    v[good.index()] = v[good.index()].saturating_add(*qty);
+                    ledger.add_inflow(*good, *qty);
+                }
+                v
+            };
+            let (inputs, outputs, stored) = (fill(&p.inputs), fill(&p.outputs), fill(&p.stored));
+            objects.push(Object {
+                id: ObjectId(i as u32),
+                kind: p.kind,
+                pos: p.pos,
+                room: station.room_at(p.pos),
+                owner: p.owner.map(AgentId),
+                on: p.on,
+                condition: 1.0,
+                inputs,
+                outputs,
+                stored,
+                next_process: 0,
+                progress: 0,
+                running: false,
+                users: Vec::new(),
+            });
+        }
+        let floor = vec![vec![Qty::ZERO; goods]; station.rooms.len()];
+        let mut air = vec![Qty::ZERO; goods];
+        for (good, qty) in &scenario.air {
+            air[good.index()] = air[good.index()].saturating_add(*qty);
+            ledger.add_inflow(*good, *qty);
+        }
+
+        World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, last_tick: Minutes(0) }
     }
 
     /// Books the source's production up to `to`. What would exceed the cap is never produced.
@@ -194,11 +264,15 @@ impl World {
         reserve_fill(&self.agents[a.index()].holdings, need, &self.catalogue, &self.settings)
     }
 
-    /// Every good that ever entered and has not left must be held by someone or sit in a source.
+    /// Every good that ever entered and has not left must be held by someone, sit in a source or an
+    /// object, lie on a floor or be in the air.
     pub fn check_conservation(&self) -> Result<(), ConservationError> {
         for g in 0..self.catalogue.goods.len() {
             let held_by_agents = self.agents.iter().fold(Qty::ZERO, |sum, a| sum.saturating_add(a.holdings[g]));
             let held = self.sources.iter().filter(|s| s.good.index() == g).fold(held_by_agents, |sum, s| sum.saturating_add(s.stock));
+            let held = self.objects.iter().fold(held, |sum, o| sum.saturating_add(o.inputs[g]).saturating_add(o.outputs[g]).saturating_add(o.stored[g]));
+            let held = self.floor.iter().fold(held, |sum, f| sum.saturating_add(f[g]));
+            let held = held.saturating_add(self.air.get(g).copied().unwrap_or_default());
             let (inflow, outflow) = (self.ledger.inflow[g], self.ledger.outflow[g]);
             if inflow.0.checked_sub(outflow.0) != Some(held.0) {
                 return Err(ConservationError { good: GoodId(g as u16), inflow, outflow, held });
