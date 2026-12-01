@@ -126,12 +126,15 @@ pub fn potential(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Setti
     units
 }
 
+/// Inputs and outputs of a recipe or a process.
+type Conversion<'a> = (&'a [(GoodId, Qty)], &'a [(GoodId, Qty)]);
+
 /// Per good, the best route to a consumable, working backwards from the consumables for at most
 /// `chain_max_steps` steps. Routes are compared by how much dissatisfaction they would remove now.
 fn routes(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Option<Route>> {
     let n = cat.goods.len();
     // Every conversion the agent knows of: recipes it knows, processes of machines it sees.
-    let mut conversions: Vec<(&[(GoodId, Qty)], &[(GoodId, Qty)])> = Vec::new();
+    let mut conversions: Vec<Conversion> = Vec::new();
     for r in &obs.known_recipes {
         if let Some(def) = cat.recipes.get(r.index()) {
             conversions.push((&def.inputs, &def.outputs));
