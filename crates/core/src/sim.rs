@@ -113,14 +113,18 @@ impl Simulation {
     /// The next step of the agent's plan, or a fresh decision when the plan is over or blocked.
     fn next_action(&mut self, id: AgentId, sink: &mut dyn Sink) -> Action {
         let i = id.index();
+        let observation = observe(&self.world, id);
         if let Some(next) = self.courses[i].rest.first().copied() {
-            if action::is_legal(&self.world, id, &next) {
+            let carry_on = match &self.courses[i].before {
+                Some(start) => self.brains[i].carry_on(start, &observation),
+                None => true,
+            };
+            if carry_on && action::is_legal(&self.world, id, &next) {
                 self.courses[i].rest.remove(0);
                 return next;
             }
         }
 
-        let observation = observe(&self.world, id);
         let course = std::mem::take(&mut self.courses[i]);
         if let Some(before) = &course.before {
             self.brains[i].feedback(before, &observation, &course.done, course.rest.is_empty());

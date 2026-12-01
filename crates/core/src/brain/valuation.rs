@@ -37,6 +37,21 @@ pub fn dissatisfaction(needs: &[f64], cat: &Catalogue, s: &Settings) -> f64 {
         .sum()
 }
 
+/// Dissatisfaction as a share of the worst possible, 0 (content) to 1 (every need empty).
+pub fn distress(needs: &[f64], cat: &Catalogue, s: &Settings) -> f64 {
+    let worst: f64 = (0..needs.len()).map(|i| need_weight(cat, s, NeedId(i as u16))).sum();
+    if worst > 0.0 { dissatisfaction(needs, cat, s) / worst } else { 0.0 }
+}
+
+/// Whether a need presses hard enough to break a habit or a plan: when it weighs as much as
+/// the most important kind of need does at `urgent_fill`. So a survival need presses once it
+/// falls below `urgent_fill`, while a higher need has to be emptier, or never presses at all.
+pub fn presses(need: NeedId, fill: f64, cat: &Catalogue, s: &Settings) -> bool {
+    let heaviest = s.level_weights.iter().copied().fold(0.0, f64::max);
+    let threshold = heaviest * (1.0 - s.urgent_fill).max(0.0).powf(s.urgency_exponent);
+    need_weight(cat, s, need) * (1.0 - fill).max(0.0).powf(s.urgency_exponent) > threshold
+}
+
 /// The fall in dissatisfaction if one unit of the good were consumed now.
 pub fn use_value(good: GoodId, needs: &[f64], cat: &Catalogue, s: &Settings) -> f64 {
     let mut after = needs.to_vec();
@@ -87,6 +102,23 @@ mod tests {
         assert_eq!(need_weight(&cat, &s, NeedId(0)), 16.0);
         assert_eq!(need_weight(&cat, &s, N_RESERVES), 8.0);
         assert_eq!(need_weight(&cat, &s, N_COMFORT), 2.0);
+    }
+
+    #[test]
+    fn a_survival_need_presses_below_urgent_fill_and_higher_needs_do_not() {
+        let (cat, s) = (catalogue(), settings());
+        assert!(presses(NeedId(0), 0.2, &cat, &s));
+        assert!(!presses(NeedId(0), 0.3, &cat, &s));
+        assert!(!presses(N_RESERVES, 0.0, &cat, &s));
+        assert!(!presses(N_COMFORT, 0.0, &cat, &s));
+    }
+
+    #[test]
+    fn distress_is_the_share_of_the_worst_possible() {
+        let (cat, s) = (catalogue(), settings());
+        assert!(near(distress(&[1.0; 5], &cat, &s), 0.0));
+        assert!(near(distress(&[0.0; 5], &cat, &s), 1.0));
+        assert!(near(distress(&[1.0, 1.0, 1.0, 0.0, 0.0], &cat, &s), 10.0 / 58.0));
     }
 
     #[test]

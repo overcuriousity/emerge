@@ -8,8 +8,9 @@ use crate::action::Action;
 use crate::brain::valuation::Beliefs;
 use crate::brain::{Brain, Choice, Observation};
 use crate::brain::model::{forecast, options};
-use crate::brain::valuation::dissatisfaction;
+use crate::brain::valuation::{dissatisfaction, distress, presses};
 use crate::data::{Catalogue, Settings};
+use crate::units::NeedId;
 use crate::world::SimRng;
 
 /// How many steps ahead an agent of this IQ looks.
@@ -245,6 +246,11 @@ impl ReadableBrain {
         if actions.is_empty() { None } else { Some(actions) }
     }
 
+    /// Per need, whether it presses now.
+    fn pressing(&self, obs: &Observation) -> Vec<bool> {
+        obs.needs.iter().enumerate().map(|(i, fill)| presses(NeedId(i as u16), *fill, &self.catalogue, &self.settings)).collect()
+    }
+
     /// Records one more run of a routine at the given realised rate.
     fn record(&mut self, index: usize, rate: f64) {
         let r = &mut self.routines[index];
@@ -278,25 +284,25 @@ impl Brain for ReadableBrain {
         let s = &self.settings;
 
         // Necessity drives invention: the worse off, the likelier to try something untried.
-        let urgency = obs.needs.iter().map(|fill| (1.0 - fill).max(0.0).powf(s.urgency_exponent)).fold(0.0, f64::max);
-        if rng.random::<f64>() < s.experiment_base + s.experiment_urgency_gain * urgency {
+        let how_badly_off = distress(&obs.needs, &self.catalogue, s);
+        if rng.random::<f64>() < s.experiment_base + s.experiment_urgency_gain * how_badly_off {
             if let Some(actions) = self.experiment(obs, candidates, rng) {
                 return Choice::Plan(actions);
             }
         }
 
         // Good enough beats best: keep the habit while it serves and nothing is pressing.
-        let can_start = |r: &Routine| r.actions.first().is_some_and(|first| candidates.contains(first));
-        let pressed = obs.needs.iter().any(|fill| *fill < s.urgent_fill);
+        let can_do = |r: &Routine| can_be_carried_out(&r.actions, obs, candidates, &self.catalogue, s);
+        let pressed = self.pressing(obs).iter().any(|p| *p);
         if let Some(habit) = self.last.and_then(|i| self.routines.get(i)) {
-            if !pressed && habit.mean_rate >= self.aspiration && can_start(habit) {
+            if !pressed && habit.mean_rate >= self.aspiration && can_do(habit) {
                 return Choice::Plan(habit.actions.clone());
             }
         }
 
         // Otherwise look: what a fresh search finds, against what is already known to work.
         let found = search(obs, candidates, &self.catalogue, s, rng).swap_remove(0);
-        let known = self.routines.iter().filter(|r| can_start(r)).max_by(|a, b| a.mean_rate.total_cmp(&b.mean_rate));
+        let known = self.routines.iter().filter(|r| can_do(r)).max_by(|a, b| a.mean_rate.total_cmp(&b.mean_rate));
         match known {
             Some(routine) if routine.mean_rate > found.rate => Choice::Plan(routine.actions.clone()),
             _ => Choice::Plan(found.actions),
@@ -322,6 +328,29 @@ impl Brain for ReadableBrain {
         }
         self.aspiration += self.settings.aspiration_smoothing * (rate - self.aspiration);
     }
+
+    /// A plan is dropped when a need starts to press that did not when the plan was made.
+    /// A need that pressed from the start was known about; the plan stands.
+    fn carry_on(&mut self, start: &Observation, now: &Observation) -> bool {
+        let (before, after) = (self.pressing(start), self.pressing(now));
+        !before.iter().zip(&after).any(|(was, is)| *is && !*was)
+    }
+}
+
+/// Whether, as far as the agent can foresee, every step of the sequence can be done in turn.
+pub fn can_be_carried_out(actions: &[Action], obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings) -> bool {
+    let Some((first, rest)) = actions.split_first() else { return false };
+    if !candidates.contains(first) {
+        return false;
+    }
+    let mut state = forecast(obs, first, cat, s);
+    for step in rest {
+        if !options(&state, cat, s).contains(step) {
+            return false;
+        }
+        state = forecast(&state, step, cat, s);
+    }
+    true
 }
 
 #[cfg(test)]
@@ -437,27 +466,78 @@ mod routine_tests {
         assert_eq!(b.routines[0].runs, 2);
     }
 
-    #[test]
-    fn desperate_agents_experiment_more() {
+    /// How often, in 300 tries, a brain with a strong habit strays from it.
+    fn strays(needs: &[f64]) -> usize {
         let cat = catalogue();
         let mut s2 = settings();
         s2.experiment_base = 0.0;
         s2.experiment_urgency_gain = 1.0;
         let habit = Routine { actions: vec![REST_60], mean_rate: 9.0, runs: 3 };
         let offered = [REST_60, Action::Rest { minutes: 480 }, Action::Wait { minutes: 30 }];
-        let strays = |fill: f64| {
-            (0..300u64)
-                .filter(|&k| {
-                    let mut b = ReadableBrain::new(&cat, &s2);
-                    b.routines.push(habit.clone());
-                    b.last = Some(0);
-                    let o = obs_with(&[fill, 1.0, 1.0, 1.0, 1.0]);
-                    b.decide(&o, &offered, &mut rng(k)) != Choice::Plan(habit.actions.clone())
-                })
-                .count()
-        };
-        assert_eq!(strays(1.0), 0);
-        assert!(strays(0.3) > 80);
+        (0..300u64)
+            .filter(|&k| {
+                let mut b = ReadableBrain::new(&cat, &s2);
+                b.routines.push(habit.clone());
+                b.last = Some(0);
+                b.decide(&obs_with(needs), &offered, &mut rng(k)) != Choice::Plan(habit.actions.clone())
+            })
+            .count()
+    }
+
+    #[test]
+    fn desperate_agents_experiment_more() {
+        assert_eq!(strays(&[1.0, 1.0, 1.0, 1.0, 1.0]), 0);
+        // Three survival needs at 0.3: 3 x 16 x 0.49 of a possible 58, so about 0.4 of decisions.
+        assert!(strays(&[0.3, 0.3, 0.3, 1.0, 1.0]) > 60);
+    }
+
+    #[test]
+    fn lacking_only_comfort_and_reserves_is_not_desperation() {
+        let comfortable_lack = strays(&[1.0, 1.0, 1.0, 0.0, 0.0]);
+        let survival_trouble = strays(&[0.3, 0.3, 0.3, 1.0, 1.0]);
+        assert!(comfortable_lack < survival_trouble / 2, "{comfortable_lack} vs {survival_trouble}");
+    }
+
+    #[test]
+    fn an_empty_higher_need_does_not_break_the_habit() {
+        let (cat, s) = (catalogue(), settings());
+        let mut b = brain();
+        let o = obs_with(&[0.6, 0.6, 0.6, 0.0, 0.0]);
+        // A habit so modest that any fresh search would beat it.
+        b.routines.push(Routine { actions: vec![REST_60], mean_rate: 0.0001, runs: 3 });
+        b.last = Some(0);
+        b.aspiration = 0.0;
+        assert_eq!(b.decide(&o, &options(&o, &cat, &s), &mut rng(1)), Choice::Plan(vec![REST_60]));
+    }
+
+    #[test]
+    fn a_routine_that_cannot_be_carried_out_is_not_chosen() {
+        let (cat, s) = (catalogue(), settings());
+        let mut o = obs_with(&[0.6, 0.6, 0.6, 0.6, 0.6]);
+        o.holdings.fill(Qty::ZERO);
+        let rest_then_drink = vec![REST_60, DRINK];
+        // As a habit:
+        let mut b = brain();
+        b.routines.push(Routine { actions: rest_then_drink.clone(), mean_rate: 99.0, runs: 5 });
+        b.last = Some(0);
+        assert_ne!(b.decide(&o, &options(&o, &cat, &s), &mut rng(1)), Choice::Plan(rest_then_drink.clone()));
+        // And as a known routine weighed against a fresh search:
+        b.last = None;
+        assert_ne!(b.decide(&o, &options(&o, &cat, &s), &mut rng(1)), Choice::Plan(rest_then_drink));
+    }
+
+    #[test]
+    fn a_need_turning_urgent_stops_a_plan_but_a_known_one_does_not() {
+        let mut b = brain();
+        let start = obs_with(&[0.5, 0.6, 0.6, 0.0, 0.0]);
+        let mut now = start.clone();
+        assert!(b.carry_on(&start, &now), "nothing changed");
+        now.needs[0] = 0.2;
+        assert!(!b.carry_on(&start, &now), "water became urgent on the way");
+        let thirsty_from_the_start = obs_with(&[0.1, 0.6, 0.6, 0.0, 0.0]);
+        let mut later = thirsty_from_the_start.clone();
+        later.needs[0] = 0.05;
+        assert!(b.carry_on(&thirsty_from_the_start, &later), "the plan was made knowing this");
     }
 
     #[test]

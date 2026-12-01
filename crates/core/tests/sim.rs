@@ -108,3 +108,35 @@ fn observation_is_bounded() {
     assert_eq!(observe(&s.world, AgentId(0)).sources.len(), 8);
     s.run_until(Minutes(DAY), &mut NullSink);
 }
+
+#[test]
+fn a_plan_is_cut_short_when_a_need_turns_urgent() {
+    let long_rest = vec![Action::Rest { minutes: 480 }; 3];
+    let mut s = build_with(1, BrainKind::Readable, |_, settings| {
+        settings.experiment_base = 0.0;
+        settings.experiment_urgency_gain = 0.0;
+        settings.urgent_fill = 0.15;
+    });
+    let mut brain = colony_core::brain::readable::ReadableBrain::new(&s.world.catalogue, &s.world.settings);
+    brain.routines.push(colony_core::brain::readable::Routine { actions: long_rest.clone(), mean_rate: 0.0001, runs: 5 });
+    brain.last = Some(0);
+    s.set_brain(AgentId(0), AnyBrain::Readable(brain));
+    let mut v = VecSink::default();
+    s.run_until(Minutes(2 * DAY), &mut v);
+    let mine: Vec<Action> = v.events.iter().filter(|e| e.agent == AgentId(0)).filter_map(|e| if let EventKind::Started(a) = e.kind { Some(a) } else { None }).collect();
+    // Water starts at 0.8 and falls by a third per rest: after two rests it is at 0.13, below 0.15.
+    assert_eq!(&mine[..2], &long_rest[..2]);
+    assert_ne!(mine[2], Action::Rest { minutes: 480 });
+}
+
+#[test]
+fn a_brain_that_never_objects_has_its_plan_followed_to_the_end() {
+    let long_rest = vec![Action::Rest { minutes: 480 }; 3];
+    let mut s = sim(1);
+    s.set_brain(AgentId(0), AnyBrain::Scripted(ScriptedBrain { choice: Choice::Plan(long_rest.clone()) }));
+    let mut v = VecSink::default();
+    s.run_until(Minutes(DAY - 1), &mut v);
+    let mine: Vec<Action> = v.events.iter().filter(|e| e.agent == AgentId(0)).filter_map(|e| if let EventKind::Started(a) = e.kind { Some(a) } else { None }).collect();
+    assert_eq!(mine, long_rest);
+    assert_eq!(v.decisions.iter().filter(|d| d.observation.agent == AgentId(0)).count(), 1);
+}

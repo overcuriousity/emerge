@@ -84,6 +84,11 @@ pub trait Brain {
     /// Called when a choice has run its course. `done` are the actions actually finished;
     /// `completed` is false if the choice was cut short.
     fn feedback(&mut self, before: &Observation, after: &Observation, done: &[Action], completed: bool);
+    /// Asked between the steps of a plan: carry on, or stop and decide afresh?
+    /// `start` is what the brain saw when it chose the plan.
+    fn carry_on(&mut self, _start: &Observation, _now: &Observation) -> bool {
+        true
+    }
 }
 
 /// Picks any candidate with equal chance. The baseline every other brain should beat.
@@ -131,6 +136,13 @@ impl Brain for AnyBrain {
             AnyBrain::Random(b) => b.feedback(before, after, done, completed),
             AnyBrain::Scripted(b) => b.feedback(before, after, done, completed),
             AnyBrain::Readable(b) => b.feedback(before, after, done, completed),
+        }
+    }
+    fn carry_on(&mut self, start: &Observation, now: &Observation) -> bool {
+        match self {
+            AnyBrain::Random(b) => b.carry_on(start, now),
+            AnyBrain::Scripted(b) => b.carry_on(start, now),
+            AnyBrain::Readable(b) => b.carry_on(start, now),
         }
     }
 }
