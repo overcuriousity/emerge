@@ -190,12 +190,11 @@ impl Simulation {
         agent.needs.advance_walking(catalogue, settings, at, false, true);
         if let Some(&end) = leg.last() {
             agent.pos = end;
-            let room = station.room_at(end);
-            if room.is_some() && room != agent.room {
-                agent.room = room;
-                sink.event(&Event { at, agent: id, kind: EventKind::Entered { room: room.expect("checked") } });
-            } else if room.is_some() {
-                agent.room = room;
+            if let Some(room) = station.room_at(end) {
+                if agent.room != Some(room) {
+                    sink.event(&Event { at, agent: id, kind: EventKind::Entered { room } });
+                }
+                agent.room = Some(room);
             }
         }
         !self.courses[i].legs.is_empty()
