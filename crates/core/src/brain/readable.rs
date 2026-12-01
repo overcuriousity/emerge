@@ -38,13 +38,29 @@ pub struct Scored {
 
 /// The gain per minute of ending up in `end` rather than having done nothing since `start`.
 pub fn rate_between(start: &Observation, end: &Observation, cat: &Catalogue, s: &Settings) -> f64 {
+    rate_from(start, &potential(&start.holdings, start, cat, s), end, cat, s)
+}
+
+/// As [`rate_between`], with what the starting goods could become already worked out, since a
+/// search compares many ends against one start.
+fn rate_from(start: &Observation, start_units: &[f64], end: &Observation, cat: &Catalogue, s: &Settings) -> f64 {
     let minutes = end.now.0.saturating_sub(start.now.0);
     if minutes == 0 {
         return 0.0;
     }
-    let idle = forecast(start, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s);
-    let judge = |o: &Observation| standing_units(&o.needs, &potential(&o.holdings, o, cat, s), o.stress, cat, s);
-    (judge(end) - judge(&idle)) / minutes as f64
+    // Having done nothing: the same goods, the needs drained for the time. This is what a forecast
+    // of waiting gives, worked out without copying the observation.
+    let mut idle = crate::needs::Needs { fill: start.needs.clone(), health: start.health, stress: start.stress, at: start.now };
+    idle.advance(cat, s, end.now, false);
+    for (i, def) in cat.needs.iter().enumerate() {
+        if def.kind == crate::data::NeedKind::Reserve {
+            let now = idle.fill.clone();
+            idle.fill[i] = crate::world::reserve_fill_net(&start.holdings, &now, NeedId(i as u16), cat, s);
+        }
+    }
+    let idle_standing = standing_units(&idle.fill, start_units, idle.stress, cat, s);
+    let end_standing = standing_units(&end.needs, &potential(&end.holdings, end, cat, s), end.stress, cat, s);
+    (end_standing - idle_standing) / minutes as f64
 }
 
 struct Node {
@@ -65,12 +81,13 @@ pub fn search(obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Set
     let sd = if sd.is_finite() && sd >= 0.0 { sd } else { s.noise_max };
     let noise = Normal::new(0.0, sd).unwrap_or_else(|_| Normal::new(0.0, 0.0).expect("zero deviation is valid"));
 
+    let start_units = potential(&obs.holdings, obs, cat, s);
     let mut found = 0;
     let mut extend = |from: &[Action], state: &Observation, steps: &[Action], rng: &mut SimRng| -> Vec<Node> {
         let mut out = Vec::new();
         for step in steps.iter().filter(|a| !matches!(a, Action::Wait { .. })) {
             let next = forecast(state, step, cat, s);
-            let rate = rate_between(obs, &next, cat, s) * (1.0 + noise.sample(rng));
+            let rate = rate_from(obs, &start_units, &next, cat, s) * (1.0 + noise.sample(rng));
             let mut actions = from.to_vec();
             actions.push(*step);
             out.push(Node { actions, state: next, rate, found });

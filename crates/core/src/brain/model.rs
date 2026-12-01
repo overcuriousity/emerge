@@ -4,10 +4,12 @@
 use crate::action::{Action, consume_amount, consume_minutes, fail_chance};
 use crate::brain::{ObjectView, Observation};
 use crate::data::{Catalogue, NeedKind, Settings};
+use std::sync::Arc;
+
 use crate::needs::Needs;
 use crate::object::ObjectTypeDef;
 use crate::units::{GoodId, HOUR, Minutes, NO_ROOM, NeedId, ObjectId, Qty, RecipeId};
-use crate::world::reserve_fill;
+use crate::world::reserve_fill_net;
 
 fn minutes_of(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings) -> u64 {
     let m = match *action {
@@ -101,49 +103,64 @@ fn relief_seen(needs: &[f64], at: Option<(&ObjectView, &ObjectTypeDef)>, cat: &C
     out
 }
 
-/// What the machines in view are expected to make while `minutes` pass: each process of a machine
-/// that is on, in working order and (if it draws power) on a live grid, at its rate, limited by
-/// the inputs seen and the room in its output. Continuous, where the world works in whole runs.
-fn produce(out: &mut Observation, minutes: u64, cat: &Catalogue) {
-    if minutes == 0 {
+/// Whether the machine, as seen, would produce anything between its `as_of` and `to`.
+fn would_produce(view: &ObjectView, def: &ObjectTypeDef, to: Minutes) -> bool {
+    view.on && view.condition > 0.0 && !def.processes.is_empty() && to > view.as_of
+}
+
+/// Brings a machine's view up to `to`: the runs it is expected to finish meanwhile, whole runs in
+/// turn as the world does them, each needing its whole inputs (the air's counted as there), room
+/// for its whole outputs and, if it draws power, a live grid. Progress carries over.
+fn settle(view: &mut ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: bool) {
+    if !would_produce(view, def, to) {
+        view.as_of = view.as_of.max(to);
         return;
     }
-    for view in &mut out.objects {
-        let def = &cat.objects[view.kind.index()];
-        if !view.on || view.condition <= 0.0 || def.processes.is_empty() {
-            continue;
+    let mut time = view.progress as u64 + (to.0 - view.as_of.0);
+    view.as_of = to;
+    loop {
+        let p = &def.processes[view.next_process % def.processes.len()];
+        let can_run = (p.power <= 0.0 || grid_up)
+            && p.inputs.iter().all(|(g, q)| def.draws_from_air.contains(g) || view.inputs[g.index()] >= *q)
+            && p.outputs.iter().all(|(g, q)| def.vents_to_air.contains(g) || view.outputs[g.index()].saturating_add(*q) <= def.output_cap);
+        if !can_run {
+            // A stopped machine makes no progress.
+            return;
         }
-        let cycle: u64 = def.processes.iter().map(|p| p.minutes as u64).sum();
-        for p in &def.processes {
-            if p.power > 0.0 && !out.grid_up {
-                continue;
-            }
-            let mut runs = minutes as f64 / cycle as f64;
-            for (g, q) in &p.inputs {
-                if !def.draws_from_air.contains(g) {
-                    runs = runs.min(view.inputs[g.index()].as_f64() / q.as_f64());
-                }
-            }
-            for (g, q) in &p.outputs {
-                if !def.vents_to_air.contains(g) {
-                    runs = runs.min(def.output_cap.saturating_sub(view.outputs[g.index()]).as_f64() / q.as_f64());
-                }
-            }
-            if runs <= 0.0 {
-                continue;
-            }
-            for (g, q) in &p.inputs {
-                if !def.draws_from_air.contains(g) {
-                    view.inputs[g.index()] = view.inputs[g.index()].saturating_sub(scaled(*q, runs));
-                }
-            }
-            for (g, q) in &p.outputs {
-                if !def.vents_to_air.contains(g) {
-                    view.outputs[g.index()] = view.outputs[g.index()].saturating_add(scaled(*q, runs));
-                }
+        if time < p.minutes as u64 {
+            view.progress = time as u32;
+            return;
+        }
+        time -= p.minutes as u64;
+        for (g, q) in &p.inputs {
+            if !def.draws_from_air.contains(g) {
+                view.inputs[g.index()] = view.inputs[g.index()].saturating_sub(*q);
             }
         }
+        for (g, q) in &p.outputs {
+            if !def.vents_to_air.contains(g) {
+                view.outputs[g.index()] = view.outputs[g.index()].saturating_add(*q);
+            }
+        }
+        view.next_process = (view.next_process + 1) % def.processes.len();
     }
+}
+
+/// The machine as the brain expects it to be at `to`, copied only if it would have produced.
+fn current<'a>(view: &'a ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: bool) -> std::borrow::Cow<'a, ObjectView> {
+    if would_produce(view, def, to) {
+        let mut v = view.clone();
+        settle(&mut v, def, to, grid_up);
+        std::borrow::Cow::Owned(v)
+    } else {
+        std::borrow::Cow::Borrowed(view)
+    }
+}
+
+/// Every view brought up to the observation's moment. For callers that read many views, such as
+/// a test comparing a forecast with the world.
+pub fn settled(obs: &Observation, cat: &Catalogue) -> Vec<ObjectView> {
+    obs.objects.iter().map(|v| current(v, &cat.objects[v.kind.index()], obs.now, obs.grid_up).into_owned()).collect()
 }
 
 /// The expected observation after doing `action`: walk to its place first, if it has one; clock
@@ -161,11 +178,13 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
     needs.advance(cat, s, out.now, matches!(action, Action::Rest { .. } | Action::RestAt { .. }));
     if let Some(v) = place {
         // The brain carries no map: it knows it stands at this object, and nothing new of the rest.
-        out.objects[v].walk_minutes = 0;
-        out.objects[v].tiles = 0;
+        // Machines elsewhere are brought up to date only when they are looked at.
+        let def = &cat.objects[out.objects[v].kind.index()];
+        let view = Arc::make_mut(&mut out.objects[v]);
+        view.walk_minutes = 0;
+        view.tiles = 0;
+        settle(view, def, out.now, out.grid_up);
     }
-    let passed = out.now.0 - obs.now.0;
-    produce(&mut out, passed, cat);
 
     match *action {
         Action::Gather { source } => {
@@ -186,7 +205,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 let by_skill = Qty::from_f64(s.handle_units * (1.0 + s.skill_yield_bonus * obs.skills.gather));
                 let nominal = by_skill.min(carryable(obs.carry_free, good, cat)).min(out.objects[v].outputs[good.index()]);
                 let expected = scaled(nominal, counted_on(obs.skills.gather, obs.traits.risk_appetite, s));
-                let slot = &mut out.objects[v].outputs[good.index()];
+                let slot = &mut Arc::make_mut(&mut out.objects[v]).outputs[good.index()];
                 *slot = slot.saturating_sub(expected);
                 out.holdings[good.index()] = out.holdings[good.index()].saturating_add(expected);
                 out.skills.gather = (out.skills.gather + s.skill_gain_per_use).min(1.0);
@@ -199,7 +218,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 (Some(_), Some(v)) => {
                     let def = &cat.objects[out.objects[v].kind.index()];
                     let qty = held.min(handle).min(room_in(&out.objects[v], def, good));
-                    let view = &mut out.objects[v];
+                    let view = Arc::make_mut(&mut out.objects[v]);
                     let slot = if def.takes_input(good) { &mut view.inputs[good.index()] } else { &mut view.stored[good.index()] };
                     *slot = slot.saturating_add(qty);
                     qty
@@ -216,7 +235,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
         Action::Take { good, from } => {
             let limit = Qty::from_f64(s.handle_units).min(carryable(obs.carry_free, good, cat));
             let slot = match (from, place) {
-                (Some(_), Some(v)) => Some(&mut out.objects[v].stored[good.index()]),
+                (Some(_), Some(v)) => Some(&mut Arc::make_mut(&mut out.objects[v]).stored[good.index()]),
                 (None, _) if out.room.is_some() => Some(&mut out.floor[good.index()]),
                 _ => None,
             };
@@ -240,16 +259,20 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 for (good, qty) in &def.repair {
                     out.holdings[good.index()] = out.holdings[good.index()].saturating_sub(*qty);
                 }
-                out.objects[v].condition = (out.objects[v].condition + s.repair_step).min(1.0);
+                let view = Arc::make_mut(&mut out.objects[v]);
+                view.condition = (view.condition + s.repair_step).min(1.0);
             }
         }
         Action::Relieve { at } => {
-            let seen = place.map(|v| (out.objects[v].clone(), &cat.objects[out.objects[v].kind.index()]));
-            let made = relief_seen(&needs.fill, seen.as_ref().map(|(v, d)| (v, *d)), cat);
+            let seen = place.map(|v| (Arc::clone(&out.objects[v]), &cat.objects[out.objects[v].kind.index()]));
+            let made = relief_seen(&needs.fill, seen.as_ref().map(|(v, d)| (&**v, *d)), cat);
             for (need, good, qty) in made {
                 needs.fill[need.index()] = 1.0;
                 match (at, place) {
-                    (Some(_), Some(v)) => out.objects[v].outputs[good.index()] = out.objects[v].outputs[good.index()].saturating_add(qty),
+                    (Some(_), Some(v)) => {
+                        let view = Arc::make_mut(&mut out.objects[v]);
+                        view.outputs[good.index()] = view.outputs[good.index()].saturating_add(qty);
+                    }
                     (None, _) if out.room.is_some() => out.floor[good.index()] = out.floor[good.index()].saturating_add(qty),
                     _ => {}
                 }
@@ -290,9 +313,10 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
     out.health = needs.health;
     out.stress = needs.stress;
     out.needs = needs.fill;
+    let needs_now = out.needs.clone();
     for (i, def) in cat.needs.iter().enumerate() {
         if def.kind == NeedKind::Reserve {
-            out.needs[i] = reserve_fill(&out.holdings, NeedId(i as u16), cat, s);
+            out.needs[i] = reserve_fill_net(&out.holdings, &needs_now, NeedId(i as u16), cat, s);
         }
     }
     let carried: f64 = out.holdings.iter().zip(&cat.goods).map(|(q, g)| q.as_f64() * g.weight).sum();
@@ -325,8 +349,9 @@ pub fn options(obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Action> 
     }
     out.extend(s.rest_options_minutes.iter().map(|m| Action::Rest { minutes: *m }));
     let goods = || (0..cat.goods.len()).map(|i| GoodId(i as u16));
-    for view in &obs.objects {
-        let def = &cat.objects[view.kind.index()];
+    for seen in &obs.objects {
+        let def = &cat.objects[seen.kind.index()];
+        let view = &*current(seen, def, obs.now, obs.grid_up);
         let object = view.id;
         let works = view.condition > 0.0;
         for good in goods() {

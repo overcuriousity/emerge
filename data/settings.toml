@@ -83,8 +83,6 @@ ambient_buffer_days = 2.0
 relieve_minutes = 5
 # Health lost per day per unit of foulness in the room (goods on the floor times their fouls).
 foul_health_per_day = 0.01
-# What a body adds to the floor where an agent dies, besides what it carried.
-corpse_goods = []
 # Goods that do nothing themselves count as what they can be turned into, by recipes known and
 # machines seen, at this share per step, for at most this many steps.
 chain_discount = 0.8

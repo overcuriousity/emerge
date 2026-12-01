@@ -82,17 +82,8 @@ pub struct Settings {
     pub ambient_buffer_days: f64,
     pub relieve_minutes: u32,
     pub foul_health_per_day: f64,
-    pub corpse_goods: Vec<SettingAmount>,
     pub chain_discount: f64,
     pub chain_max_steps: usize,
-}
-
-/// A good named by its catalogue key, with a quantity.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SettingAmount {
-    pub good: String,
-    pub qty: f64,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -158,9 +149,6 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
     if s.rest_options_minutes.is_empty() || s.rest_options_minutes.contains(&0) {
         return Err(invalid(F, "rest_options_minutes", "needs at least one value, each at least 1"));
     }
-    if s.corpse_goods.iter().any(|a| !ok_rate(a.qty)) {
-        return Err(invalid(F, "corpse_goods", "qty must be a non-negative number"));
-    }
     let finite = [
         ("iq_mean", s.iq_mean),
         ("search_iq_floor", s.search_iq_floor),
@@ -170,16 +158,6 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
     for (name, value) in finite {
         if !value.is_finite() {
             return Err(invalid(F, name, "must be a finite number"));
-        }
-    }
-    Ok(())
-}
-
-/// Checks the settings that name catalogue entries.
-pub fn validate_settings_with(s: &Settings, cat: &Catalogue) -> Result<(), DataError> {
-    for a in &s.corpse_goods {
-        if cat.good(&a.good).is_none() {
-            return Err(DataError::UnknownKey { file: "settings", entry: "corpse_goods".into(), key: a.good.clone() });
         }
     }
     Ok(())
@@ -273,6 +251,9 @@ pub struct Catalogue {
     pub recipes: Vec<RecipeDef>,
     #[serde(default)]
     pub objects: Vec<ObjectTypeDef>,
+    /// What a body leaves on the floor where an agent dies, besides what it carried.
+    #[serde(default)]
+    pub body: Vec<(GoodId, Qty)>,
 }
 
 impl Catalogue {
@@ -301,6 +282,8 @@ struct RawCatalogue {
     recipe: Vec<RawRecipe>,
     #[serde(default)]
     object: Vec<RawObject>,
+    #[serde(default)]
+    body: Vec<RawAmount>,
 }
 
 #[derive(Deserialize)]
@@ -630,7 +613,8 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         }
     }
 
-    Ok(Catalogue { needs, goods, recipes, objects })
+    let body = resolve_amounts(F, "body", &raw.body, &goods)?;
+    Ok(Catalogue { needs, goods, recipes, objects, body })
 }
 
 /// Resolves a list of amounts to IDs: every good known, every quantity above 0, no good twice.
@@ -801,6 +785,9 @@ struct RawRoomSetup {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawScenario {
+    /// The catalogue file the scenario is written for. Read by the command line, not by the core.
+    #[allow(dead_code)]
+    catalogue: Option<String>,
     #[serde(default)]
     map: String,
     #[serde(default)]
@@ -831,6 +818,12 @@ struct RawSource {
     cap: f64,
     start: f64,
     owner: Option<u32>,
+}
+
+/// The catalogue file a scenario names, if it names one and is valid TOML.
+pub fn scenario_catalogue(text: &str) -> Option<String> {
+    let value: toml::Table = toml::from_str(text).ok()?;
+    value.get("catalogue")?.as_str().map(str::to_string)
 }
 
 pub fn parse_scenario(text: &str, cat: &Catalogue) -> Result<Scenario, DataError> {

@@ -194,7 +194,7 @@ fn the_forecast_counts_the_walk() {
     let w = build_station(1, BrainKind::Random).world;
     let (tap, water) = (object_of(&w, "tap"), good(&w.catalogue, "water"));
     let mut o = observe(&w, AgentId(0));
-    let view = o.objects.iter_mut().find(|v| v.id == tap).unwrap();
+    let view = std::sync::Arc::make_mut(o.objects.iter_mut().find(|v| v.id == tap).unwrap());
     view.walk_minutes = walk_minutes(100, &w.settings) as u32;
     let f = forecast(&o, &Action::GatherFrom { object: tap, good: water }, &w.catalogue, &w.settings);
     assert_eq!(f.now, Minutes(w.settings.gather_minutes as u64 + walk_minutes(100, &w.settings)));
@@ -212,7 +212,8 @@ fn a_fed_machine_is_expected_to_produce() {
     let o = observe(&w, AgentId(0));
     let o = forecast(&o, &Action::Put { good: water, into: Some(hydro) }, cat, s);
     let o = forecast(&o, &Action::Put { good: nutrients, into: Some(hydro) }, cat, s);
-    let view = |o: &Observation| o.objects.iter().find(|v| v.id == hydro).unwrap().clone();
+    // Views are brought up to date when read; `settled` reads them all.
+    let view = |o: &Observation| colony_core::brain::model::settled(o, cat).into_iter().find(|v| v.id == hydro).unwrap();
     assert_eq!(view(&o).outputs[plants.index()], Qty::ZERO);
     let o = forecast(&o, &Action::Rest { minutes: 480 }, cat, s);
     assert!(view(&o).outputs[plants.index()] > Qty::units(3), "{:?}", view(&o).outputs[plants.index()]);
@@ -263,4 +264,40 @@ fn observation_stays_bounded_in_a_big_station() {
     // Ruling: the fixture map has 25 floor tiles, so 25 objects stand in for the plan's 30.
     assert_eq!(sim.world.objects.len(), 25);
     assert_eq!(observe(&sim.world, AgentId(0)).objects.len(), 6);
+}
+
+#[test]
+fn a_machine_short_of_one_whole_run_is_not_expected_to_produce() {
+    // Found tracing a death: 0.8 waste in a dispenser that needs 1 per run never becomes paste,
+    // but the forecast promised 0.8 paste, and a hungry agent chased it until it died of thirst.
+    let w = build_station_with(1, BrainKind::Random, |cat, sc, _| {
+        let hydro = cat.object("hydroponics").unwrap();
+        sc.objects.iter_mut().find(|o| o.kind == hydro).unwrap().inputs = vec![(cat.good("water").unwrap(), Qty(800)), (cat.good("nutrients").unwrap(), Qty::units(5))];
+    })
+    .world;
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let (hydro, plants) = (object_of(&w, "hydroponics"), good(cat, "plants"));
+    let o = forecast(&observe(&w, AgentId(0)), &Action::Rest { minutes: 480 }, cat, s);
+    let view = colony_core::brain::model::settled(&o, cat).into_iter().find(|v| v.id == hydro).unwrap();
+    assert_eq!(view.outputs[plants.index()], Qty::ZERO);
+    assert!(!options(&o, cat, s).contains(&Action::GatherFrom { object: hydro, good: plants }));
+}
+
+#[test]
+fn a_machine_is_expected_to_finish_whole_runs_in_order_as_the_world_does() {
+    let w = build_station_with(1, BrainKind::Random, |cat, sc, _| {
+        let hydro = cat.object("hydroponics").unwrap();
+        sc.objects.iter_mut().find(|o| o.kind == hydro).unwrap().inputs = vec![(cat.good("water").unwrap(), Qty::units(5)), (cat.good("nutrients").unwrap(), Qty::units(5))];
+    });
+    let mut w = w.world;
+    let (hydro, plants) = (object_of(&w, "hydroponics"), good(&w.catalogue, "plants"));
+    // A run under way for 200 of its 240 minutes.
+    w.objects[hydro.index()].progress = 200;
+    let (cat, s) = (w.catalogue.clone(), w.settings.clone());
+    let o = observe(&w, AgentId(0));
+    let plants_after = |o: &Observation| colony_core::brain::model::settled(o, &cat).into_iter().find(|v| v.id == hydro).unwrap().outputs[plants.index()];
+    assert_eq!(plants_after(&forecast(&o, &Action::Rest { minutes: 30 }, &cat, &s)), Qty::ZERO, "not finished yet");
+    assert_eq!(plants_after(&forecast(&o, &Action::Rest { minutes: 60 }, &cat, &s)), Qty::units(2), "one whole run");
+    let later = forecast(&forecast(&o, &Action::Rest { minutes: 60 }, &cat, &s), &Action::Rest { minutes: 480 }, &cat, &s);
+    assert_eq!(plants_after(&later), Qty::units(6), "two more whole runs, the progress carried over");
 }

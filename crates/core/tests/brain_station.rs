@@ -218,3 +218,33 @@ fn a_routine_is_rebound_when_its_object_is_gone() {
     let c = candidates(&w, AgentId(0));
     assert_eq!(brain.decide(&o2, &c, &mut SimRng::seed_from_u64(1)), Choice::Plan(rebound));
 }
+
+#[test]
+fn a_starving_agent_eats_the_food_it_holds() {
+    // Found tracing a death: an agent with food at 0.17 held two paste and would not eat them,
+    // because eating emptied its reserves, which then outweighed the hunger.
+    let w = with_chain(&[], |cat, sc, s| {
+        let shelf = cat.object("shelf").unwrap();
+        sc.objects.retain(|o| o.kind != shelf);
+        // Paste-sized portions, eaten to satiety, as in the shipped station.
+        let plants = cat.good("plants").unwrap();
+        cat.goods[plants.index()].effects[0].1 = 0.5;
+        s.consume_max_units = 8.0;
+    });
+    let (plants, food) = (good(&w.catalogue, "plants"), w.catalogue.need("food").unwrap().index());
+    let mut wo = w.clone();
+    wo.agents[0].needs.fill[food] = 0.17;
+    let mut o = observe(&wo, AgentId(0));
+    o.traits.iq = 100.0;
+    let eat = Action::Consume { good: plants };
+    // As in the traced death: the food in hand is all the reserve there is, and water is fine.
+    o.holdings[good(&w.catalogue, "water").index()] = Qty::units(12);
+    o.holdings[plants.index()] = Qty::units(2);
+    let reserves = w.catalogue.need("reserves").unwrap().index();
+    o.needs[reserves] = colony_core::reserve_fill_net(&o.holdings, &o.needs, w.catalogue.need("reserves").unwrap(), &w.catalogue, &w.settings);
+    let f = forecast(&o, &eat, &w.catalogue, &w.settings);
+    println!("reserves {} -> {}", o.needs[reserves], f.needs[reserves]);
+    assert!(colony_core::brain::readable::rate_between(&o, &f, &w.catalogue, &w.settings) > 0.0, "eating when starving must pay");
+    let best = &search(&o, &candidates(&wo, AgentId(0)), &w.catalogue, &w.settings, &mut SimRng::seed_from_u64(1))[0];
+    assert_eq!(best.actions[0], eat, "{best:?}");
+}

@@ -279,7 +279,6 @@ impl Simulation {
         let sim: Simulation = serde_json::from_slice(bytes)?;
         let w = &sim.world;
         crate::data::validate_settings(&w.settings)?;
-        crate::data::validate_settings_with(&w.settings, &w.catalogue)?;
         let n = w.agents.len();
         let bad = |what: &str| Err(LoadError::Inconsistent(what.to_string()));
         if sim.brains.len() != n || sim.courses.len() != n {

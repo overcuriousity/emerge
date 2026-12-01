@@ -210,12 +210,19 @@ fn operate_works_from_the_run_loop_at_a_door() {
 
 #[test]
 fn the_harness_has_no_infrastructure_events() {
-    // Recorded on main before stage 2 changed the run loop.
-    for (brain, hash, events) in [(BrainKind::Readable, 0x6fe5_6d43_9f0f_a51c_u64, 82_568), (BrainKind::Random, 0xda74_7c6f_87cc_4bd4, 3_952)] {
+    // Recorded on main before stage 2 changed the run loop (random: 0xda74_7c6f_87cc_4bd4, readable:
+    // 0x6fe5_6d43_9f0f_a51c). The readable value was recorded again after the brain stopped counting
+    // food needed now as a reserve (Task 10), which changes what stage 1 brains decide.
+    for (brain, hash, events) in [(BrainKind::Readable, 0x99f4_4ea4_6571_4fc1_u64, 99_438), (BrainKind::Random, 0xda74_7c6f_87cc_4bd4, 3_952)] {
         let mut s = build(1, brain);
+        let mut v = VecSink::default();
+        s.run_until(Minutes(30 * DAY), &mut v);
         let mut h = HashSink::default();
-        s.run_until(Minutes(30 * DAY), &mut h);
-        assert_eq!((h.hash, h.events), (hash, events));
+        for e in &v.events {
+            h.event(e);
+        }
+        assert!(v.events.iter().all(|e| !matches!(e.kind, EventKind::Infra(_) | EventKind::Entered { .. })));
+        assert_eq!((h.hash, h.events), (hash, events), "{:#x}", h.hash);
     }
 }
 
@@ -398,7 +405,7 @@ fn waste_on_the_floor_harms_those_in_the_room_only() {
 
 #[test]
 fn a_dead_agent_s_goods_and_body_lie_where_it_died() {
-    let mut sim = build_station_with(1, BrainKind::Random, |_, _, s| s.corpse_goods = vec![SettingAmount { good: "waste".into(), qty: 30.0 }]);
+    let mut sim = build_station_with(1, BrainKind::Random, |cat, _, _| cat.body = vec![(cat.good("waste").unwrap(), Qty::units(30))]);
     sim.world.agents[0].needs.health = 0.0;
     sim.run_until(Minutes(0), &mut NullSink);
     let w = &sim.world;
@@ -408,10 +415,10 @@ fn a_dead_agent_s_goods_and_body_lie_where_it_died() {
     let floor = w.floor(RoomId(0));
     assert_eq!((floor[water.index()], floor[plants.index()], floor[waste.index()]), (Qty::units(2), Qty::units(2), Qty::units(30)));
     assert_eq!(w.check_conservation(), Ok(()));
-    assert_eq!(validate_settings_with(&w.settings, &w.catalogue), Ok(()));
-    let mut bad = w.settings.clone();
-    bad.corpse_goods[0].good = "body".into();
-    assert!(matches!(validate_settings_with(&bad, &w.catalogue), Err(DataError::UnknownKey { file: "settings", .. })));
+    let with_body = format!("body = [{{ good = \"waste\", qty = 30.0 }}]\n{STATION_CATALOGUE}");
+    assert_eq!(parse_catalogue(&with_body).unwrap().body, vec![(waste, Qty::units(30))]);
+    let unknown = format!("body = [{{ good = \"bodyy\", qty = 30.0 }}]\n{STATION_CATALOGUE}");
+    assert!(matches!(parse_catalogue(&unknown), Err(DataError::UnknownKey { file: "catalogue", .. })));
 }
 
 // ---------------------------------------------------------------- Task 7: the probe and machine recipes

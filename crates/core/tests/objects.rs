@@ -322,3 +322,11 @@ fn a_worn_out_object_cannot_be_used() {
     stand_at(&mut w, 0, bed);
     assert!(!is_legal(&w, AgentId(0), &Action::RestAt { object: bed, minutes: 480 }));
 }
+
+#[test]
+fn a_scenario_can_name_the_catalogue_it_needs() {
+    let named = format!("catalogue = \"data/station-catalogue.toml\"\n{STATION_SCENARIO}");
+    assert_eq!(scenario_catalogue(&named), Some("data/station-catalogue.toml".to_string()));
+    assert_eq!(scenario_catalogue(STATION_SCENARIO), None);
+    assert!(parse_scenario(&named, &station_catalogue()).is_ok());
+}

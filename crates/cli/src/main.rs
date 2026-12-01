@@ -9,7 +9,7 @@ use std::time::Instant;
 use clap::{Parser, Subcommand, ValueEnum};
 use colony_core::{
     ACTION_NAMES, AnyBrain, BrainKind, DAY, DecisionRecord, Event, Minutes, Simulation, Sink, Summary, event_json, mean_dissatisfaction,
-    parse_catalogue, parse_scenario, parse_settings, validate_settings_with,
+    parse_catalogue, parse_scenario, parse_settings, scenario_catalogue,
 };
 
 #[derive(Parser)]
@@ -35,8 +35,9 @@ enum BrainArg {
 struct RunArgs {
     #[arg(long, default_value = "data/settings.toml")]
     settings: PathBuf,
-    #[arg(long, default_value = "data/catalogue.toml")]
-    catalogue: PathBuf,
+    /// The catalogue to load; by default the one the scenario names, else data/catalogue.toml.
+    #[arg(long)]
+    catalogue: Option<PathBuf>,
     #[arg(long, default_value = "scenarios/harness.toml")]
     scenario: PathBuf,
     #[arg(long, default_value_t = 1)]
@@ -111,9 +112,10 @@ fn build(args: &RunArgs) -> Result<Simulation, String> {
         return Simulation::load(&bytes).map_err(|e| format!("{} is not a saved run: {e}", path.display()));
     }
     let settings = parse_settings(&read(&args.settings)?).map_err(|e| format!("{} ({})", e, args.settings.display()))?;
-    let catalogue = parse_catalogue(&read(&args.catalogue)?).map_err(|e| format!("{} ({})", e, args.catalogue.display()))?;
-    validate_settings_with(&settings, &catalogue).map_err(|e| format!("{} ({})", e, args.settings.display()))?;
-    let scenario = parse_scenario(&read(&args.scenario)?, &catalogue).map_err(|e| format!("{} ({})", e, args.scenario.display()))?;
+    let scenario_text = read(&args.scenario)?;
+    let catalogue_path = args.catalogue.clone().or_else(|| scenario_catalogue(&scenario_text).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("data/catalogue.toml"));
+    let catalogue = parse_catalogue(&read(&catalogue_path)?).map_err(|e| format!("{} ({})", e, catalogue_path.display()))?;
+    let scenario = parse_scenario(&scenario_text, &catalogue).map_err(|e| format!("{} ({})", e, args.scenario.display()))?;
     let brain = match args.brain {
         BrainArg::Readable => BrainKind::Readable,
         BrainArg::Random => BrainKind::Random,

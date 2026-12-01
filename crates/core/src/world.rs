@@ -248,7 +248,7 @@ impl World {
     }
 
     /// What a death leaves: the agent's goods drop onto the floor of its room, and the body's goods
-    /// (`corpse_goods`) are added there. An agent in no room keeps what it held.
+    /// (the catalogue's `body`) are added there. An agent in no room keeps what it held.
     pub fn bury(&mut self, a: AgentId) {
         let Some(room) = self.agents[a.index()].room else { return };
         let holdings = std::mem::replace(&mut self.agents[a.index()].holdings, vec![Qty::ZERO; self.catalogue.goods.len()]);
@@ -256,12 +256,9 @@ impl World {
         for (f, q) in floor.iter_mut().zip(holdings) {
             *f = f.saturating_add(q);
         }
-        for body in &self.settings.corpse_goods {
-            if let Some(good) = self.catalogue.good(&body.good) {
-                let qty = Qty::from_f64(body.qty);
-                floor[good.index()] = floor[good.index()].saturating_add(qty);
-                self.ledger.add_inflow(good, qty);
-            }
+        for (good, qty) in &self.catalogue.body {
+            floor[good.index()] = floor[good.index()].saturating_add(*qty);
+            self.ledger.add_inflow(*good, *qty);
         }
     }
 
@@ -372,8 +369,20 @@ impl World {
     }
 }
 
+/// How full a reserve need is as the agent feels it: days of supply of the scarcest survival need
+/// against the target, counting only what is left after the present lack of each need is made
+/// good. Food one needs now is not a reserve, so eating it when hungry does not spend reserves.
+/// What a brain is shown and what it forecasts.
+pub fn reserve_fill_net(holdings: &[Qty], fill: &[f64], need: NeedId, cat: &Catalogue, s: &Settings) -> f64 {
+    reserve_fill_less(holdings, Some(fill), need, cat, s)
+}
+
 /// Shared by the world and by a brain's forecast, which only has holdings to go on.
 pub fn reserve_fill(holdings: &[Qty], need: NeedId, cat: &Catalogue, s: &Settings) -> f64 {
+    reserve_fill_less(holdings, None, need, cat, s)
+}
+
+fn reserve_fill_less(holdings: &[Qty], fill: Option<&[f64]>, need: NeedId, cat: &Catalogue, s: &Settings) -> f64 {
     let target_days = cat.needs[need.index()].target_days;
     let mut scarcest: Option<f64> = None;
     for (i, def) in cat.needs.iter().enumerate() {
@@ -392,6 +401,9 @@ pub fn reserve_fill(holdings: &[Qty], need: NeedId, cat: &Catalogue, s: &Setting
         }
         if !any_good_fills_it {
             continue;
+        }
+        if let Some(fill) = fill {
+            supply = (supply - (1.0 - fill[i]).max(0.0)).max(0.0);
         }
         let days = supply / def.drain_per_day;
         scarcest = Some(scarcest.map_or(days, |s: f64| s.min(days)));

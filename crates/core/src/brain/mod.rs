@@ -9,6 +9,8 @@ pub mod valuation;
 
 pub use model::{forecast, options};
 
+use std::sync::Arc;
+
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +45,14 @@ pub struct ObjectView {
     pub stored: Vec<Qty>,
     /// Whether another user would fit.
     pub free_places: bool,
+    /// The moment its contents are as shown. A forecast moves it on as the machine is expected to produce.
+    #[serde(default)]
+    pub as_of: Minutes,
+    /// Which process runs next, and how many minutes into it the machine is.
+    #[serde(default)]
+    pub next_process: usize,
+    #[serde(default)]
+    pub progress: u32,
 }
 
 /// Everything a brain is shown. Bounded in size, so that a network can take it as input:
@@ -67,7 +77,7 @@ pub struct Observation {
     pub room: Option<RoomId>,
     /// The objects it knows of: per type, the nearest few it may use.
     #[serde(default)]
-    pub objects: Vec<ObjectView>,
+    pub objects: Vec<Arc<ObjectView>>,
     /// Goods lying on the floor of its room, indexed by `GoodId`; all zero outside a room.
     #[serde(default)]
     pub floor: Vec<Qty>,
@@ -84,15 +94,21 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         .enumerate()
         .map(|(i, def)| match def.kind {
             NeedKind::Drain | NeedKind::Ambient | NeedKind::Pressure => agent.needs.fill[i],
-            NeedKind::Reserve => w.reserve_fill(a, crate::units::NeedId(i as u16)),
+            NeedKind::Reserve => 0.0,
         })
-        .collect();
+        .collect::<Vec<f64>>();
+    let mut needs = needs;
+    for (i, def) in w.catalogue.needs.iter().enumerate() {
+        if def.kind == NeedKind::Reserve {
+            needs[i] = crate::world::reserve_fill_net(&agent.holdings, &agent.needs.fill, crate::units::NeedId(i as u16), &w.catalogue, &w.settings);
+        }
+    }
     let objects = w
         .visible_objects_with_distance(a)
         .into_iter()
         .map(|(id, tiles)| {
             let o = &w.objects[id.index()];
-            ObjectView {
+            Arc::new(ObjectView {
                 id,
                 kind: o.kind,
                 walk_minutes: walk_minutes(tiles as usize, &w.settings).min(u32::MAX as u64) as u32,
@@ -103,7 +119,10 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
                 inputs: o.inputs.clone(),
                 stored: o.stored.clone(),
                 free_places: has_free_place(w, id),
-            }
+                as_of: w.now,
+                next_process: o.next_process,
+                progress: o.progress,
+            })
         })
         .collect();
     let floor = match agent.room {

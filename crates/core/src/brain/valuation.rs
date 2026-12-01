@@ -148,7 +148,8 @@ fn routes(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) ->
             conversions.push((&p.inputs, &p.outputs));
         }
     }
-    let worth: Vec<f64> = (0..n).map(|g| use_value(GoodId(g as u16), &obs.needs, cat, s)).collect();
+    // A route always ends at a good that meets a need, so only those are worth valuing.
+    let worth: Vec<f64> = (0..n).map(|g| if cat.goods[g].effects.is_empty() { 0.0 } else { use_value(GoodId(g as u16), &obs.needs, cat, s) }).collect();
     let mut best: Vec<Option<Route>> = (0..n)
         .map(|g| (!cat.goods[g].effects.is_empty()).then(|| Route { to: GoodId(g as u16), factor: 1.0, partners: Vec::new(), score: worth[g] }))
         .collect();
