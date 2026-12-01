@@ -59,3 +59,17 @@ The owner wants this explored. The core is built with a brain socket so that it 
 - Server that keeps ticking, persistent world state, unbounded run time (v1 is tested over about 50 simulated years).
 - Browser viewer: map overview, follow-an-agent view, chronicle.
 - Optional player nudges.
+
+## Carried over from the stage 1 review (minor)
+
+- A quantity of infinity in a data file becomes zero; a positive quantity that rounds to zero is accepted.
+- The catalogue accepts a good that fills a reserve need.
+- "Alive" and dissatisfaction in the run summary can be up to one action stale; a death is recorded at the agent's next wake-up.
+- A brain gets no feedback when its agent dies.
+- A plan cut short can be credited to the wrong routine.
+- Every readable brain stores its own copy of the catalogue and settings.
+- After a resume, time spent on actions already in progress is not counted in the summary.
+- A failed event-file write is reported only after the run.
+- A source that starts above its cap is clamped silently; crafting can exceed carry capacity.
+- Goods accounting is checked at the end of a run, not at intervals.
+- Agents rest about 20 hours a day when they have nothing else to do. Leisure and higher needs will change that.

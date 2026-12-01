@@ -393,3 +393,38 @@ Rust is decided. The rest of this section is Claude's call.
 - The formats of the event stream, the settings, catalogue and scenario files and the saved state.
 - Crate choices and module structure.
 - How the reporting layer recognises composite patterns for labels and the chronicle.
+
+## 16. Decided while building stage 1
+
+Stage 1 (brain socket, valuation, readable brain, 20 agents without space) is built. These decisions were made on the way and bind the later stages.
+
+**Decided by the owner**
+
+- **Needs have a set point.** A need is not felt above a level given per need in the catalogue, as thirst and hunger are not felt until the body is short. Above it the need counts for nothing.
+- **Eating and drinking go to satiety.** One consume fills the need as far as the agent has the goods, and takes time by the amount: a meal takes many minutes, a drink a few.
+- **Adrenalin.** An agent has a stress level that fades by half-lives. While it lasts it mutes the needs the catalogue marks. In stage 1 the only source of stress is losing health; attacks and witnessed violence feed the same level from stage 3.
+
+**Claude's calls**
+
+- **Stress never hides an empty need.** Muting fades out as a need empties: adrenalin hides a mild lack, not the thing that is killing the agent. Without this, a dying agent ignored the cause of its dying.
+- **The socket has a fourth question.** Besides choosing and receiving feedback, a brain is asked between the steps of a plan whether to carry on. The readable brain stops when a need starts to press that did not when the plan was made.
+- **Goods in hand count.** An agent judges how well off it is by its needs plus a share of what the goods it holds would do for them now. Without this an agent that looks one step ahead never fetches anything.
+- **A need presses** when it weighs as much as a survival need at its urgent level, so empty comfort or reserves do not break habits.
+- **Desperation is overall distress**, not the single emptiest need.
+- **A remembered routine is used only while the agent expects it to gain something now** and can foresee every step.
+- **An agent with nothing to gain waits.**
+- **The world decides how much is consumed**, from how empty the need is. The spec puts quantities on the brain side; this one is treated as the body's doing.
+- **Unit tests run on frozen copies of the data files**, so tuning never breaks them. Acceptance tests run on the shipped files.
+
+**Measured**
+
+- 20 agents with readable brains survive 5 and 50 simulated years in every seed tried; with random brains all are dead within a year.
+- One simulated year of 20 agents takes about 3 seconds. At that rate 300 agents over 50 years would take over half an hour, so the aim of "a few minutes" in section 14 is not met and needs profiling before the population grows.
+- Decisions are made about 3% by habit, 52% from a known routine, 41% by fresh search and 3% by experiment.
+
+**Open**
+
+- The spec's valuation by use and exchange value exists in the code but decisions use the simpler "goods in hand" measure. They are to be unified when exchange arrives.
+- Health is not valued: an agent never rests in order to heal.
+- "Decide, then apply" is not yet needed, because agents cannot affect each other. It must be settled when they can.
+- The other minor findings of the stage 1 review are listed in the commit history of the review fix pass.
