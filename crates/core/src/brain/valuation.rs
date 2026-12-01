@@ -1,0 +1,137 @@
+//! How an agent values its situation and its goods, in one private unit:
+//! the satisfaction of its own needs.
+
+use serde::{Deserialize, Serialize};
+
+use crate::brain::Observation;
+use crate::data::{Catalogue, Settings};
+use crate::units::{GoodId, NeedId};
+
+/// What the agent believes about exchange. Nothing updates it yet; exchange arrives in stage 3.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Beliefs {
+    /// Per good, 0 to 1: how readily the agent believes others accept it.
+    pub acceptability: Vec<f64>,
+    /// `ratio[a][b]`: units of `b` believed obtainable for one unit of `a`. Zero means unknown.
+    pub ratio: Vec<Vec<f64>>,
+}
+
+impl Beliefs {
+    pub fn new(cat: &Catalogue, s: &Settings) -> Beliefs {
+        let n = cat.goods.len();
+        Beliefs { acceptability: vec![s.acceptability_prior; n], ratio: vec![vec![0.0; n]; n] }
+    }
+}
+
+pub fn need_weight(cat: &Catalogue, s: &Settings, need: NeedId) -> f64 {
+    s.level_weights[(cat.needs[need.index()].level - 1) as usize]
+}
+
+/// How badly off the agent is: each need's emptiness, raised to the urgency exponent,
+/// weighted by its level. Zero when every need is full. Lower is better.
+pub fn dissatisfaction(needs: &[f64], cat: &Catalogue, s: &Settings) -> f64 {
+    needs
+        .iter()
+        .enumerate()
+        .map(|(i, fill)| need_weight(cat, s, NeedId(i as u16)) * (1.0 - fill).max(0.0).powf(s.urgency_exponent))
+        .sum()
+}
+
+/// The fall in dissatisfaction if one unit of the good were consumed now.
+pub fn use_value(good: GoodId, needs: &[f64], cat: &Catalogue, s: &Settings) -> f64 {
+    let mut after = needs.to_vec();
+    for (need, fill) in &cat.goods[good.index()].effects {
+        let f = &mut after[need.index()];
+        *f = (*f + fill).min(1.0);
+    }
+    (dissatisfaction(needs, cat, s) - dissatisfaction(&after, cat, s)).max(0.0)
+}
+
+/// What the good is believed to fetch: one lookup into the best thing it can be swapped for,
+/// scaled by how readily it is accepted. Deliberately not a chain of swaps.
+pub fn exchange_value(good: GoodId, needs: &[f64], beliefs: &Beliefs, cat: &Catalogue, s: &Settings) -> f64 {
+    let best = beliefs.ratio[good.index()]
+        .iter()
+        .enumerate()
+        .filter(|(other, ratio)| *other != good.index() && **ratio > 0.0)
+        .map(|(other, ratio)| ratio * use_value(GoodId(other as u16), needs, cat, s))
+        .fold(0.0, f64::max);
+    beliefs.acceptability[good.index()] * best
+}
+
+pub fn good_value(good: GoodId, needs: &[f64], beliefs: &Beliefs, cat: &Catalogue, s: &Settings) -> f64 {
+    use_value(good, needs, cat, s).max(exchange_value(good, needs, beliefs, cat, s))
+}
+
+/// Everything the agent holds, at its own valuation.
+pub fn wealth(obs: &Observation, beliefs: &Beliefs, cat: &Catalogue, s: &Settings) -> f64 {
+    obs.holdings
+        .iter()
+        .enumerate()
+        .map(|(g, held)| held.as_f64() * good_value(GoodId(g as u16), &obs.needs, beliefs, cat, s))
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::observe;
+    use crate::testkit::*;
+    use crate::units::*;
+
+    const N_COMFORT: NeedId = NeedId(4);
+
+    #[test]
+    fn lower_maslow_levels_weigh_more() {
+        let (cat, s) = (catalogue(), settings());
+        assert_eq!(need_weight(&cat, &s, NeedId(0)), 16.0);
+        assert_eq!(need_weight(&cat, &s, N_RESERVES), 8.0);
+        assert_eq!(need_weight(&cat, &s, N_COMFORT), 2.0);
+    }
+
+    #[test]
+    fn dissatisfaction_is_weighted_squared_emptiness() {
+        let (cat, s) = (catalogue(), settings());
+        assert!(near(dissatisfaction(&[1.0, 1.0, 1.0, 1.0, 1.0], &cat, &s), 0.0));
+        assert!(near(dissatisfaction(&[0.5, 1.0, 1.0, 1.0, 0.0], &cat, &s), 16.0 * 0.25 + 2.0));
+    }
+
+    #[test]
+    fn use_value_falls_as_the_need_fills() {
+        let (cat, s) = (catalogue(), settings());
+        let thirsty = use_value(WATER, &[0.2, 1.0, 1.0, 1.0, 1.0], &cat, &s);
+        let sated = use_value(WATER, &[0.9, 1.0, 1.0, 1.0, 1.0], &cat, &s);
+        assert!(near(thirsty, 16.0 * (0.8f64.powi(2) - 0.55f64.powi(2))));
+        assert!(near(sated, 16.0 * 0.1f64.powi(2)));
+        assert!(thirsty > sated);
+        assert!(near(use_value(WATER, &[1.0; 5], &cat, &s), 0.0));
+    }
+
+    #[test]
+    fn a_meal_is_worth_more_than_plants_through_comfort() {
+        let (cat, s) = (catalogue(), settings());
+        let n = [1.0, 0.5, 1.0, 1.0, 0.5];
+        assert!(use_value(MEAL, &n, &cat, &s) > use_value(PLANTS, &n, &cat, &s));
+    }
+
+    #[test]
+    fn exchange_value_is_one_lookup_scaled_by_acceptability() {
+        let (cat, s) = (catalogue(), settings());
+        let n = [0.2, 1.0, 1.0, 1.0, 1.0];
+        let mut b = Beliefs::new(&cat, &s);
+        assert!(near(exchange_value(PLANTS, &n, &b, &cat, &s), 0.0));
+        b.ratio[PLANTS.index()][WATER.index()] = 2.0;
+        b.acceptability[PLANTS.index()] = 0.5;
+        assert!(near(exchange_value(PLANTS, &n, &b, &cat, &s), 0.5 * 2.0 * use_value(WATER, &n, &cat, &s)));
+        assert!(near(good_value(PLANTS, &n, &b, &cat, &s), exchange_value(PLANTS, &n, &b, &cat, &s)));
+    }
+
+    #[test]
+    fn wealth_sums_holdings_at_their_value() {
+        let (cat, s) = (catalogue(), settings());
+        let mut o = observe(&world(1), AgentId(0));
+        o.needs = vec![0.2, 1.0, 1.0, 1.0, 1.0];
+        let b = Beliefs::new(&cat, &s);
+        assert!(near(wealth(&o, &b, &cat, &s), 2.0 * use_value(WATER, &o.needs, &cat, &s)));
+    }
+}
