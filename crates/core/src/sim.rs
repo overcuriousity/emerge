@@ -7,6 +7,7 @@ use rand::{RngExt, SeedableRng};
 use serde::{Deserialize, Serialize};
 
 use crate::action::{self, Action};
+use crate::brain::readable::ReadableBrain;
 use crate::brain::{AnyBrain, Brain, BrainKind, Choice, Observation, RandomBrain, observe};
 use crate::data::{Catalogue, Scenario, Settings};
 use crate::event::{DecisionRecord, Event, EventKind, Sink};
@@ -47,6 +48,7 @@ impl Simulation {
             .iter()
             .map(|_| match brain {
                 BrainKind::Random => AnyBrain::Random(RandomBrain),
+                BrainKind::Readable => AnyBrain::Readable(ReadableBrain::new(&world.catalogue, &world.settings)),
             })
             .collect();
         let courses = vec![Course::default(); world.agents.len()];

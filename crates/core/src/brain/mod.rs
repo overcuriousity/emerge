@@ -115,6 +115,7 @@ impl Brain for ScriptedBrain {
 pub enum AnyBrain {
     Random(RandomBrain),
     Scripted(ScriptedBrain),
+    Readable(readable::ReadableBrain),
 }
 
 impl Brain for AnyBrain {
@@ -122,12 +123,14 @@ impl Brain for AnyBrain {
         match self {
             AnyBrain::Random(b) => b.decide(obs, candidates, rng),
             AnyBrain::Scripted(b) => b.decide(obs, candidates, rng),
+            AnyBrain::Readable(b) => b.decide(obs, candidates, rng),
         }
     }
     fn feedback(&mut self, before: &Observation, after: &Observation, done: &[Action], completed: bool) {
         match self {
             AnyBrain::Random(b) => b.feedback(before, after, done, completed),
             AnyBrain::Scripted(b) => b.feedback(before, after, done, completed),
+            AnyBrain::Readable(b) => b.feedback(before, after, done, completed),
         }
     }
 }
@@ -136,4 +139,5 @@ impl Brain for AnyBrain {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrainKind {
     Random,
+    Readable,
 }

@@ -1,9 +1,12 @@
 //! The readable brain: a short search over what it expects, with reasons that can be read.
 
+use rand::RngExt;
 use rand_distr::{Distribution, Normal};
+use serde::{Deserialize, Serialize};
 
 use crate::action::Action;
-use crate::brain::Observation;
+use crate::brain::valuation::Beliefs;
+use crate::brain::{Brain, Choice, Observation};
 use crate::brain::model::{forecast, options};
 use crate::brain::valuation::dissatisfaction;
 use crate::data::{Catalogue, Settings};
@@ -192,5 +195,291 @@ mod tests {
             (r.iter().map(|x| (x - m).powi(2)).sum::<f64>() / r.len() as f64).sqrt()
         };
         assert!(spread(70.0) > 5.0 * spread(130.0));
+    }
+}
+
+/// A sequence of actions the agent has carried out, with what it actually gained per minute.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Routine {
+    pub actions: Vec<Action>,
+    pub mean_rate: f64,
+    pub runs: u32,
+}
+
+/// The first brain: it searches a few steps ahead, remembers what paid off, sticks with what
+/// is good enough, and tries something new when it is doing badly.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReadableBrain {
+    pub routines: Vec<Routine>,
+    /// The gain per minute the agent has come to expect; a moving average of what it got.
+    pub aspiration: f64,
+    pub beliefs: Beliefs,
+    /// The routine used last, as an index into `routines`.
+    pub last: Option<usize>,
+    catalogue: Catalogue,
+    settings: Settings,
+}
+
+impl ReadableBrain {
+    pub fn new(cat: &Catalogue, s: &Settings) -> ReadableBrain {
+        ReadableBrain { routines: Vec::new(), aspiration: 0.0, beliefs: Beliefs::new(cat, s), last: None, catalogue: cat.clone(), settings: s.clone() }
+    }
+
+    /// A random sequence of things that can be done, for trying something new.
+    fn experiment(&self, obs: &Observation, candidates: &[Action], rng: &mut SimRng) -> Option<Vec<Action>> {
+        let (cat, s) = (&self.catalogue, &self.settings);
+        let length = rng.random_range(1..=search_depth(obs.traits.iq, s));
+        let mut actions = Vec::with_capacity(length);
+        let mut state = obs.clone();
+        let mut open: Vec<Action> = candidates.to_vec();
+        for _ in 0..length {
+            open.retain(|a| !matches!(a, Action::Wait { .. }));
+            if open.is_empty() {
+                break;
+            }
+            let step = open[rng.random_range(0..open.len())];
+            state = forecast(&state, &step, cat, s);
+            actions.push(step);
+            open = options(&state, cat, s);
+        }
+        if actions.is_empty() { None } else { Some(actions) }
+    }
+
+    /// Records one more run of a routine at the given realised rate.
+    fn record(&mut self, index: usize, rate: f64) {
+        let r = &mut self.routines[index];
+        r.mean_rate = (r.mean_rate * r.runs as f64 + rate) / (r.runs as f64 + 1.0);
+        r.runs += 1;
+    }
+
+    /// Forgets the worst routines beyond the limit, never the one just used.
+    fn forget_beyond_limit(&mut self) {
+        while self.routines.len() > self.settings.max_routines.max(1) {
+            let worst = self
+                .routines
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != self.last)
+                .min_by(|(_, a), (_, b)| a.mean_rate.total_cmp(&b.mean_rate))
+                .map(|(i, _)| i);
+            let Some(worst) = worst else { break };
+            self.routines.remove(worst);
+            if let Some(last) = &mut self.last {
+                if *last > worst {
+                    *last -= 1;
+                }
+            }
+        }
+    }
+}
+
+impl Brain for ReadableBrain {
+    fn decide(&mut self, obs: &Observation, candidates: &[Action], rng: &mut SimRng) -> Choice {
+        let s = &self.settings;
+
+        // Necessity drives invention: the worse off, the likelier to try something untried.
+        let urgency = obs.needs.iter().map(|fill| (1.0 - fill).max(0.0).powf(s.urgency_exponent)).fold(0.0, f64::max);
+        if rng.random::<f64>() < s.experiment_base + s.experiment_urgency_gain * urgency {
+            if let Some(actions) = self.experiment(obs, candidates, rng) {
+                return Choice::Plan(actions);
+            }
+        }
+
+        // Good enough beats best: keep the habit while it serves and nothing is pressing.
+        let can_start = |r: &Routine| r.actions.first().is_some_and(|first| candidates.contains(first));
+        let pressed = obs.needs.iter().any(|fill| *fill < s.urgent_fill);
+        if let Some(habit) = self.last.and_then(|i| self.routines.get(i)) {
+            if !pressed && habit.mean_rate >= self.aspiration && can_start(habit) {
+                return Choice::Plan(habit.actions.clone());
+            }
+        }
+
+        // Otherwise look: what a fresh search finds, against what is already known to work.
+        let found = search(obs, candidates, &self.catalogue, s, rng).swap_remove(0);
+        let known = self.routines.iter().filter(|r| can_start(r)).max_by(|a, b| a.mean_rate.total_cmp(&b.mean_rate));
+        match known {
+            Some(routine) if routine.mean_rate > found.rate => Choice::Plan(routine.actions.clone()),
+            _ => Choice::Plan(found.actions),
+        }
+    }
+
+    fn feedback(&mut self, before: &Observation, after: &Observation, done: &[Action], completed: bool) {
+        let rate = rate_between(before, after, &self.catalogue, &self.settings);
+        if completed {
+            let index = match self.routines.iter().position(|r| r.actions == done) {
+                Some(i) => i,
+                None => {
+                    self.routines.push(Routine { actions: done.to_vec(), mean_rate: 0.0, runs: 0 });
+                    self.routines.len() - 1
+                }
+            };
+            self.record(index, rate);
+            self.last = Some(index);
+            self.forget_beyond_limit();
+        } else if let Some(i) = self.last.filter(|i| self.routines.get(*i).is_some_and(|r| r.actions.starts_with(done))) {
+            // A habit that keeps being cut short sinks until it is dropped.
+            self.record(i, rate);
+        }
+        self.aspiration += self.settings.aspiration_smoothing * (rate - self.aspiration);
+    }
+}
+
+#[cfg(test)]
+mod routine_tests {
+    use super::*;
+    use crate::brain::model::{forecast, options};
+    use crate::brain::{Brain, Choice, observe};
+    use crate::data::Settings;
+    use crate::testkit::*;
+    use crate::units::*;
+
+    fn s_no_experiment() -> Settings {
+        let mut s = settings();
+        s.experiment_base = 0.0;
+        s.experiment_urgency_gain = 0.0;
+        s
+    }
+
+    fn brain() -> ReadableBrain {
+        ReadableBrain::new(&catalogue(), &s_no_experiment())
+    }
+
+    /// Agent 0 of the shipped world, with an IQ of 100 and the given need levels.
+    fn obs_with(needs: &[f64]) -> Observation {
+        let mut o = observe(&world(1), AgentId(0));
+        o.traits.iq = 100.0;
+        o.needs = needs.to_vec();
+        o
+    }
+
+    const REST_60: Action = Action::Rest { minutes: 60 };
+    const DRINK: Action = Action::Consume { good: WATER };
+
+    #[test]
+    fn a_finished_plan_becomes_a_routine_with_its_realised_rate() {
+        let (cat, s) = (catalogue(), settings());
+        let mut b = brain();
+        let before = obs_with(&[0.2, 0.9, 0.9, 0.9, 0.9]);
+        let plan = vec![DRINK];
+        let after = forecast(&before, &plan[0], &cat, &s);
+        b.feedback(&before, &after, &plan, true);
+        assert_eq!(b.routines.len(), 1);
+        assert_eq!(b.routines[0].runs, 1);
+        assert_eq!(b.last, Some(0));
+        assert!(b.routines[0].mean_rate > 0.0);
+        assert!(near(b.aspiration, 0.1 * b.routines[0].mean_rate));
+        b.feedback(&before, &after, &plan, true);
+        assert_eq!(b.routines.len(), 1);
+        assert_eq!(b.routines[0].runs, 2);
+    }
+
+    #[test]
+    fn good_enough_repeats_the_last_routine_without_searching() {
+        let (cat, s) = (catalogue(), settings());
+        let mut b = brain();
+        let o = obs_with(&[0.6, 0.6, 0.6, 0.6, 0.6]);
+        b.routines.push(Routine { actions: vec![REST_60], mean_rate: 0.5, runs: 3 });
+        b.last = Some(0);
+        b.aspiration = 0.1;
+        assert_eq!(b.decide(&o, &options(&o, &cat, &s), &mut rng(1)), Choice::Plan(vec![REST_60]));
+    }
+
+    #[test]
+    fn an_urgent_need_breaks_the_habit() {
+        let (cat, s) = (catalogue(), settings());
+        let mut b = brain();
+        let mut o = obs_with(&[0.05, 0.6, 0.6, 0.6, 0.6]);
+        o.traits.iq = 130.0;
+        b.routines.push(Routine { actions: vec![REST_60], mean_rate: 0.5, runs: 3 });
+        b.last = Some(0);
+        b.aspiration = 0.1;
+        match b.decide(&o, &options(&o, &cat, &s), &mut rng(1)) {
+            Choice::Plan(p) => assert_eq!(p[0], DRINK),
+            c => panic!("{c:?}"),
+        }
+    }
+
+    #[test]
+    fn a_routine_below_aspiration_is_reconsidered() {
+        let (cat, s) = (catalogue(), settings());
+        let mut b = brain();
+        let mut o = obs_with(&[0.3, 0.6, 0.6, 0.6, 0.6]);
+        o.traits.iq = 130.0;
+        b.routines.push(Routine { actions: vec![REST_60], mean_rate: -0.2, runs: 3 });
+        b.last = Some(0);
+        b.aspiration = 0.1;
+        assert_ne!(b.decide(&o, &options(&o, &cat, &s), &mut rng(1)), Choice::Plan(vec![REST_60]));
+    }
+
+    #[test]
+    fn a_known_routine_can_beat_what_a_short_search_finds() {
+        let (cat, s) = (catalogue(), settings());
+        let mut b = brain();
+        let mut o = obs_with(&[0.6, 0.6, 0.6, 0.6, 0.6]);
+        o.traits.iq = 70.0;
+        let known = vec![Action::Gather { source: SourceId(0) }, DRINK];
+        b.routines.push(Routine { actions: known.clone(), mean_rate: 99.0, runs: 5 });
+        b.aspiration = 100.0;
+        assert_eq!(b.decide(&o, &options(&o, &cat, &s), &mut rng(1)), Choice::Plan(known));
+    }
+
+    #[test]
+    fn a_plan_cut_short_lowers_its_routine() {
+        let (cat, s) = (catalogue(), settings());
+        let mut b = brain();
+        let before = obs_with(&[0.5; 5]);
+        let plan = vec![Action::Gather { source: SourceId(0) }, DRINK];
+        b.routines.push(Routine { actions: plan.clone(), mean_rate: 0.5, runs: 1 });
+        b.last = Some(0);
+        let after = forecast(&before, &Action::Wait { minutes: 30 }, &cat, &s);
+        b.feedback(&before, &after, &plan[..1], false);
+        assert!(b.routines[0].mean_rate < 0.5);
+        assert_eq!(b.routines[0].runs, 2);
+    }
+
+    #[test]
+    fn desperate_agents_experiment_more() {
+        let cat = catalogue();
+        let mut s2 = settings();
+        s2.experiment_base = 0.0;
+        s2.experiment_urgency_gain = 1.0;
+        let habit = Routine { actions: vec![REST_60], mean_rate: 9.0, runs: 3 };
+        let offered = [REST_60, Action::Rest { minutes: 480 }, Action::Wait { minutes: 30 }];
+        let strays = |fill: f64| {
+            (0..300u64)
+                .filter(|&k| {
+                    let mut b = ReadableBrain::new(&cat, &s2);
+                    b.routines.push(habit.clone());
+                    b.last = Some(0);
+                    let o = obs_with(&[fill, 1.0, 1.0, 1.0, 1.0]);
+                    b.decide(&o, &offered, &mut rng(k)) != Choice::Plan(habit.actions.clone())
+                })
+                .count()
+        };
+        assert_eq!(strays(1.0), 0);
+        assert!(strays(0.3) > 80);
+    }
+
+    #[test]
+    fn routines_are_capped_dropping_the_worst() {
+        let (cat, s) = (catalogue(), settings());
+        let mut b = brain();
+        let before = obs_with(&[0.5; 5]);
+        let after = forecast(&before, &REST_60, &cat, &s);
+        for m in 0..40u32 {
+            let plan: Vec<Action> = (0..6).map(|i| Action::Rest { minutes: if m >> i & 1 == 1 { 60 } else { 480 } }).collect();
+            b.feedback(&before, &after, &plan, true);
+            assert!(b.last.is_some_and(|i| b.routines[i].actions == plan), "the routine just used must survive");
+        }
+        assert_eq!(b.routines.len(), 16);
+    }
+
+    #[test]
+    fn a_brain_survives_being_saved_and_loaded() {
+        let mut b = brain();
+        b.routines.push(Routine { actions: vec![REST_60], mean_rate: 0.5, runs: 3 });
+        b.aspiration = 0.3;
+        let back: ReadableBrain = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back, b);
     }
 }
