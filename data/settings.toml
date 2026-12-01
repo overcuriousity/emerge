@@ -43,3 +43,6 @@ noise_min = 0.02
 noise_max = 0.60
 # A brain discounts risky work by fail chance x (this - risk_appetite).
 risk_caution_base = 1.5
+# Goods in hand count toward how well off an agent judges itself, at this share of what they
+# would do for its needs if used now.
+held_value_share = 0.5

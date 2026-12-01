@@ -8,7 +8,7 @@ use crate::action::Action;
 use crate::brain::valuation::Beliefs;
 use crate::brain::{Brain, Choice, Observation};
 use crate::brain::model::{forecast, options};
-use crate::brain::valuation::{dissatisfaction, distress, presses};
+use crate::brain::valuation::{distress, presses, standing};
 use crate::data::{Catalogue, Settings};
 use crate::units::NeedId;
 use crate::world::SimRng;
@@ -43,7 +43,7 @@ pub fn rate_between(start: &Observation, end: &Observation, cat: &Catalogue, s: 
         return 0.0;
     }
     let idle = forecast(start, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s);
-    (dissatisfaction(&idle.needs, cat, s) - dissatisfaction(&end.needs, cat, s)) / minutes as f64
+    (standing(&end.needs, &end.holdings, cat, s) - standing(&idle.needs, &idle.holdings, cat, s)) / minutes as f64
 }
 
 struct Node {
@@ -156,6 +156,17 @@ mod tests {
         o.needs = vec![0.1, 0.9, 0.9, 0.0, 0.9];
         o.traits.iq = 70.0;
         assert!(search(&o, &options(&o, &cat, &s), &cat, &s, &mut rng(1)).iter().all(|x| x.actions.len() == 1));
+    }
+
+    #[test]
+    fn an_agent_that_looks_one_step_still_fetches_water_when_thirsty() {
+        let (cat, s) = (catalogue(), settings());
+        let mut o = obs();
+        o.holdings.fill(Qty::ZERO);
+        o.needs = vec![0.1, 0.9, 0.9, 0.0, 0.9];
+        o.traits.iq = 70.0;
+        let hits = (0..50u64).filter(|k| search(&o, &options(&o, &cat, &s), &cat, &s, &mut rng(*k))[0].actions == [Action::Gather { source: SourceId(0) }]).count();
+        assert!(hits >= 45, "{hits} of 50");
     }
 
     #[test]
@@ -419,9 +430,9 @@ mod routine_tests {
         let mut b = brain();
         let mut o = obs_with(&[0.05, 0.6, 0.6, 0.6, 0.6]);
         o.traits.iq = 130.0;
-        b.routines.push(Routine { actions: vec![REST_60], mean_rate: 0.5, runs: 3 });
+        b.routines.push(Routine { actions: vec![REST_60], mean_rate: 0.05, runs: 3 });
         b.last = Some(0);
-        b.aspiration = 0.1;
+        b.aspiration = 0.01;
         match b.decide(&o, &options(&o, &cat, &s), &mut rng(1)) {
             Choice::Plan(p) => assert_eq!(p[0], DRINK),
             c => panic!("{c:?}"),

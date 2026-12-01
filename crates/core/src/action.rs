@@ -88,13 +88,24 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) {
         }
         Action::Consume { good } => {
             let agent = &mut w.agents[a.index()];
-            let amount = agent.holdings[good.index()].min(Qty::UNIT);
+            let amount = consume_amount(&w.catalogue.goods[good.index()].effects, &agent.needs.fill, agent.holdings[good.index()]);
             agent.holdings[good.index()] = agent.holdings[good.index()].saturating_sub(amount);
             agent.consuming = amount;
             w.ledger.add_outflow(good, amount);
         }
         Action::Gather { .. } | Action::Rest { .. } | Action::Wait { .. } => {}
     }
+}
+
+/// How much of a good an agent uses up in one consume: at most one unit, at most what it holds,
+/// and no more than it takes to fill the emptiest need the good serves.
+pub fn consume_amount(effects: &[(crate::units::NeedId, f64)], needs: &[f64], held: Qty) -> Qty {
+    let wanted = effects
+        .iter()
+        .filter(|(_, fill)| *fill > 0.0)
+        .map(|(need, fill)| (1.0 - needs[need.index()]).max(0.0) / fill)
+        .fold(0.0, f64::max);
+    Qty::from_f64(wanted).min(Qty::UNIT).min(held)
 }
 
 /// The chance that a gather or craft fails, given the skill it uses.
@@ -277,6 +288,29 @@ mod tests {
         finish(&mut w, A0, &a, Minutes(10), &mut rng);
         assert!(near(w.agents[0].needs.fill[N_WATER], before - 5.0 / 1440.0 + 0.1));
         assert_eq!(w.check_conservation(), Ok(()));
+    }
+
+    #[test]
+    fn consume_takes_only_what_is_needed() {
+        let (mut w, mut rng) = world_no_luck(1);
+        w.agents[0].needs.fill[N_WATER] = 0.9;
+        let a = Action::Consume { good: WATER };
+        start(&mut w, A0, &a);
+        // 0.1 short of full at 0.25 per unit: 0.4 units, not a whole one.
+        assert_eq!(w.agents[0].holdings[WATER.index()], Qty(1600));
+        finish(&mut w, A0, &a, Minutes(5), &mut rng);
+        assert!(near(w.agents[0].needs.fill[N_WATER], 0.9 - 5.0 / 1440.0 + 0.1));
+        assert_eq!(w.check_conservation(), Ok(()));
+    }
+
+    #[test]
+    fn consuming_with_nothing_to_gain_uses_nothing_up() {
+        let (mut w, mut rng) = world_no_luck(1);
+        w.agents[0].needs.fill[N_WATER] = 1.0;
+        let a = Action::Consume { good: WATER };
+        start(&mut w, A0, &a);
+        finish(&mut w, A0, &a, Minutes(5), &mut rng);
+        assert_eq!(w.agents[0].holdings[WATER.index()], Qty::units(2));
     }
 
     #[test]

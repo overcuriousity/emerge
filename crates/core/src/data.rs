@@ -60,6 +60,7 @@ pub struct Settings {
     pub noise_min: f64,
     pub noise_max: f64,
     pub risk_caution_base: f64,
+    pub held_value_share: f64,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -87,6 +88,7 @@ pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
         ("noise_min", s.noise_min),
         ("noise_max", s.noise_max),
         ("risk_caution_base", s.risk_caution_base),
+        ("held_value_share", s.held_value_share),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {

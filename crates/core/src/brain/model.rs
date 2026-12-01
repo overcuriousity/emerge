@@ -1,7 +1,7 @@
 //! The brain's own expectation of what an action will do, worked out from the observation alone.
 //! It never reads the world, so it can be wrong.
 
-use crate::action::{Action, fail_chance};
+use crate::action::{Action, consume_amount, fail_chance};
 use crate::brain::Observation;
 use crate::data::{Catalogue, NeedKind, Settings};
 use crate::needs::Needs;
@@ -70,7 +70,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
             *sk = (*sk + s.skill_gain_per_use).min(1.0);
         }
         Action::Consume { good } => {
-            let amount = out.holdings[good.index()].min(Qty::UNIT);
+            let amount = consume_amount(&cat.goods[good.index()].effects, &obs.needs, out.holdings[good.index()]);
             out.holdings[good.index()] = out.holdings[good.index()].saturating_sub(amount);
             for (need, fill) in &cat.goods[good.index()].effects {
                 needs.add(*need, fill * amount.as_f64());

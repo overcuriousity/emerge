@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::brain::Observation;
 use crate::data::{Catalogue, Settings};
-use crate::units::{GoodId, NeedId};
+use crate::units::{GoodId, NeedId, Qty};
 
 /// What the agent believes about exchange. Nothing updates it yet; exchange arrives in stage 3.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -35,6 +35,23 @@ pub fn dissatisfaction(needs: &[f64], cat: &Catalogue, s: &Settings) -> f64 {
         .enumerate()
         .map(|(i, fill)| need_weight(cat, s, NeedId(i as u16)) * (1.0 - fill).max(0.0).powf(s.urgency_exponent))
         .sum()
+}
+
+/// How well off the agent judges itself: its needs as they are, plus part of what the goods
+/// in hand would do for those needs if used now. Higher is better.
+///
+/// Without the second part an agent that looks only one step ahead would see no point in
+/// fetching anything, because nothing is gained until it is used.
+pub fn standing(needs: &[f64], holdings: &[Qty], cat: &Catalogue, s: &Settings) -> f64 {
+    let now = dissatisfaction(needs, cat, s);
+    let mut if_all_used = needs.to_vec();
+    for (good, held) in cat.goods.iter().zip(holdings) {
+        for (need, fill) in &good.effects {
+            let f = &mut if_all_used[need.index()];
+            *f = (*f + fill * held.as_f64()).min(1.0);
+        }
+    }
+    -now + s.held_value_share * (now - dissatisfaction(&if_all_used, cat, s))
 }
 
 /// Dissatisfaction as a share of the worst possible, 0 (content) to 1 (every need empty).
@@ -119,6 +136,22 @@ mod tests {
         assert!(near(distress(&[1.0; 5], &cat, &s), 0.0));
         assert!(near(distress(&[0.0; 5], &cat, &s), 1.0));
         assert!(near(distress(&[1.0, 1.0, 1.0, 0.0, 0.0], &cat, &s), 10.0 / 58.0));
+    }
+
+    #[test]
+    fn held_goods_count_for_part_of_what_they_would_do() {
+        let (cat, s) = (catalogue(), settings());
+        let needs = [0.2, 1.0, 1.0, 1.0, 1.0];
+        let mut holdings = vec![Qty::ZERO; 3];
+        assert!(near(standing(&needs, &holdings, &cat, &s), -16.0 * 0.64));
+        holdings[WATER.index()] = Qty::units(1);
+        assert!(near(standing(&needs, &holdings, &cat, &s), -16.0 * 0.64 + 0.5 * 16.0 * (0.64 - 0.3025)));
+        // More than the need can take adds nothing.
+        holdings[WATER.index()] = Qty::units(4);
+        let enough = standing(&needs, &holdings, &cat, &s);
+        holdings[WATER.index()] = Qty::units(40);
+        assert!(near(standing(&needs, &holdings, &cat, &s), enough));
+        assert!(near(enough, -16.0 * 0.64 + 0.5 * 16.0 * 0.64));
     }
 
     #[test]
