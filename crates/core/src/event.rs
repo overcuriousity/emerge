@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, Outcome};
+use crate::station::RoomId;
 use crate::units::{AgentId, Minutes, NeedId};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -10,6 +11,8 @@ pub enum EventKind {
     Started(Action),
     Finished(Action, Outcome),
     Died { cause: Option<NeedId> },
+    /// The agent walked into a room.
+    Entered { room: RoomId },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

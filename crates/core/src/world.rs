@@ -254,6 +254,12 @@ impl World {
         self.sources.iter().filter(move |s| s.owner.is_none_or(|o| o == a)).take(self.settings.max_observed_sources)
     }
 
+    /// Whether a path leads from where the agent stands to `p`.
+    pub fn reachable(&self, a: AgentId, p: Pos) -> bool {
+        let from = self.agents[a.index()].pos;
+        from == p || self.station.path(from, p).is_some()
+    }
+
     pub fn carried_weight(&self, a: AgentId) -> f64 {
         let agent = &self.agents[a.index()];
         agent.holdings.iter().zip(&self.catalogue.goods).map(|(q, g)| q.as_f64() * g.weight).sum()

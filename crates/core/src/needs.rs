@@ -29,6 +29,11 @@ impl Needs {
     /// `resting`), and health falls for exactly the time each need spent empty.
     /// While resting, health recovers if no need that costs health is empty at the end.
     pub fn advance(&mut self, cat: &Catalogue, s: &Settings, to: Minutes, resting: bool) {
+        self.advance_walking(cat, s, to, resting, false);
+    }
+
+    /// As [`Needs::advance`]; while `walking`, each need drains by its `walk_drain_factor` times faster.
+    pub fn advance_walking(&mut self, cat: &Catalogue, s: &Settings, to: Minutes, resting: bool, walking: bool) {
         if to <= self.at {
             return;
         }
@@ -40,7 +45,8 @@ impl Needs {
                 continue;
             }
             let gain = if resting { def.rest_fill_per_hour * 24.0 } else { 0.0 };
-            let rate = gain - def.drain_per_day;
+            let drain = if walking { def.drain_per_day * def.walk_drain_factor } else { def.drain_per_day };
+            let rate = gain - drain;
             let empty_days = if rate < 0.0 {
                 let days_until_empty = *fill / -rate;
                 if days_until_empty < days {

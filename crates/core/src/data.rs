@@ -70,6 +70,7 @@ pub struct Settings {
     pub survival_level: u8,
     pub stress_half_life_minutes: f64,
     pub stress_per_health_lost: f64,
+    pub walk_minutes_per_tile: f64,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -108,6 +109,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("consume_max_units", s.consume_max_units),
         ("stress_half_life_minutes", s.stress_half_life_minutes),
         ("stress_per_health_lost", s.stress_per_health_lost),
+        ("walk_minutes_per_tile", s.walk_minutes_per_tile),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
@@ -166,6 +168,9 @@ pub struct NeedDef {
     pub felt_below: f64,
     /// How far stress mutes the need: 0 not at all, 1 completely at full stress.
     pub stress_damping: f64,
+    /// How many times faster the need drains while walking.
+    #[serde(default = "one")]
+    pub walk_drain_factor: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -285,6 +290,8 @@ struct RawNeed {
     felt_below: f64,
     #[serde(default)]
     stress_damping: f64,
+    #[serde(default = "one")]
+    walk_drain_factor: f64,
 }
 
 fn one() -> f64 {
@@ -353,7 +360,7 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             "reserve" => NeedKind::Reserve,
             other => return Err(invalid(F, entry, format!("unknown kind \"{other}\""))),
         };
-        if ![n.drain_per_day, n.health_loss_per_day_when_empty, n.rest_fill_per_hour, n.target_days].into_iter().all(ok_rate) {
+        if ![n.drain_per_day, n.health_loss_per_day_when_empty, n.rest_fill_per_hour, n.target_days, n.walk_drain_factor].into_iter().all(ok_rate) {
             return Err(invalid(F, entry, "rates must be non-negative numbers"));
         }
         if !(n.felt_below > 0.0 && n.felt_below <= 1.0) || !(0.0..=1.0).contains(&n.stress_damping) {
@@ -372,6 +379,7 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             target_days: n.target_days,
             felt_below: n.felt_below,
             stress_damping: n.stress_damping,
+            walk_drain_factor: n.walk_drain_factor,
         });
     }
     let need_id = |key: &str| needs.iter().position(|n| n.key == key).map(|i| NeedId(i as u16));

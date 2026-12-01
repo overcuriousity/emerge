@@ -62,3 +62,7 @@ survival_level = 1
 # While it lasts it mutes the needs that the catalogue marks with stress_damping.
 stress_half_life_minutes = 60.0
 stress_per_health_lost = 5.0
+
+# Stage 2: the station.
+# Minutes to walk one tile (a tile is a metre): 84 tiles take a minute.
+walk_minutes_per_tile = 0.012

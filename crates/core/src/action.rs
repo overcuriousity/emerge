@@ -5,6 +5,8 @@
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
+use crate::data::Settings;
+use crate::station::Pos;
 use crate::units::{AgentId, GoodId, Minutes, NO_ROOM, Qty, RecipeId, SourceId};
 use crate::world::{SimRng, World};
 
@@ -16,6 +18,8 @@ pub enum Action {
     Rest { minutes: u32 },
     /// Doing nothing. Always possible, so an agent is never without an option.
     Wait { minutes: u32 },
+    /// Walk to a tile. Any action that takes place elsewhere implies a walk there first.
+    Move { to: Pos },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,8 +42,31 @@ pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
     out
 }
 
+/// Where an action takes place: the tile to stand on. None for actions done on the spot.
+pub fn place_of(_w: &World, _a: AgentId, action: &Action) -> Option<Pos> {
+    match *action {
+        Action::Move { to } => Some(to),
+        Action::Gather { .. } | Action::Craft { .. } | Action::Consume { .. } | Action::Rest { .. } | Action::Wait { .. } => None,
+    }
+}
+
+/// Minutes to walk a number of tiles: `ceil(tiles × walk_minutes_per_tile)`, at least 1 for any walk.
+pub fn walk_minutes(tiles: usize, s: &Settings) -> u64 {
+    if tiles == 0 {
+        return 0;
+    }
+    let m = (tiles as f64 * s.walk_minutes_per_tile).ceil();
+    if m.is_finite() && m >= 1.0 { m as u64 } else { 1 }
+}
+
 pub fn is_legal(w: &World, a: AgentId, action: &Action) -> bool {
     let agent = &w.agents[a.index()];
+    // Acting on a thing implies walking to it, so a place no path leads to rules the action out.
+    if let Some(p) = place_of(w, a, action)
+        && !w.reachable(a, p)
+    {
+        return false;
+    }
     match *action {
         Action::Gather { source } => w.visible_sources(a).any(|s| s.id == source) && w.settings.carry_capacity - w.carried_weight(a) > NO_ROOM,
         Action::Craft { recipe } => match w.catalogue.recipes.get(recipe.index()) {
@@ -52,6 +79,8 @@ pub fn is_legal(w: &World, a: AgentId, action: &Action) -> bool {
         },
         Action::Rest { minutes } => w.settings.rest_options_minutes.contains(&minutes),
         Action::Wait { minutes } => minutes == w.settings.wait_minutes,
+        // Reachability was checked above.
+        Action::Move { .. } => true,
     }
 }
 
@@ -62,6 +91,8 @@ pub fn duration(w: &World, action: &Action) -> Minutes {
         Action::Craft { recipe } => w.catalogue.recipes[recipe.index()].minutes,
         Action::Consume { .. } => w.settings.consume_minutes,
         Action::Rest { minutes } | Action::Wait { minutes } => minutes,
+        // A walk is timed leg by leg by the run loop; a move to where one stands takes no time.
+        Action::Move { .. } => 0,
     };
     Minutes(minutes as u64)
 }
@@ -99,7 +130,7 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) -> Minutes {
             w.ledger.add_outflow(good, amount);
             takes = Minutes(consume_minutes(amount, w.catalogue.goods[good.index()].minutes_per_unit, w.settings.consume_minutes));
         }
-        Action::Gather { .. } | Action::Rest { .. } | Action::Wait { .. } => {}
+        Action::Gather { .. } | Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => {}
     }
     takes
 }
@@ -179,7 +210,7 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             }
             Outcome::Done
         }
-        Action::Rest { .. } | Action::Wait { .. } => Outcome::Done,
+        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => Outcome::Done,
     }
 }
 

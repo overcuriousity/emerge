@@ -18,6 +18,7 @@ fn minutes_of(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings)
             return consume_minutes(amount, def.minutes_per_unit, s.consume_minutes);
         }
         Action::Rest { minutes } | Action::Wait { minutes } => minutes,
+        Action::Move { .. } => 0,
     };
     m as u64
 }
@@ -78,7 +79,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 needs.add(*need, fill * amount.as_f64());
             }
         }
-        Action::Rest { .. } | Action::Wait { .. } => {}
+        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => {}
     }
 
     out.health = needs.health;

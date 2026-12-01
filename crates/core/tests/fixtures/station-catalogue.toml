@@ -9,6 +9,7 @@ health_loss_per_day_when_empty = 0.5
 
 [[need]]
 key = "food"
+walk_drain_factor = 1.5
 level = 1
 kind = "drain"
 drain_per_day = 0.5
