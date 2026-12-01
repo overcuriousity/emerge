@@ -245,10 +245,8 @@ fn observation_stays_bounded_in_a_big_station() {
         let mut n = 0;
         for y in 1..=3u16 {
             for x in 4..=7u16 {
-                for kind in [kinds[n % 3]] {
-                    sc.objects.push(ObjectPlacement { kind: cat.object(kind).unwrap(), pos: at(x, y), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
-                    n += 1;
-                }
+                sc.objects.push(ObjectPlacement { kind: cat.object(kinds[n % 3]).unwrap(), pos: at(x, y), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+                n += 1;
             }
         }
         for x in 1..=7u16 {
