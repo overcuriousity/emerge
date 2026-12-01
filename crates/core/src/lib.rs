@@ -6,6 +6,7 @@ pub mod data;
 pub mod event;
 pub mod needs;
 pub mod sim;
+pub mod station;
 pub mod summary;
 #[cfg(test)]
 mod testkit;
@@ -18,6 +19,7 @@ pub use data::*;
 pub use event::*;
 pub use needs::*;
 pub use sim::*;
+pub use station::*;
 pub use summary::*;
 pub use world::*;
 pub use units::*;
