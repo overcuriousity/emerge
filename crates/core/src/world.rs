@@ -254,6 +254,42 @@ impl World {
         self.sources.iter().filter(move |s| s.owner.is_none_or(|o| o == a)).take(self.settings.max_observed_sources)
     }
 
+    /// The objects an agent knows of, with the length of the path to each: per object type, the
+    /// `objects_per_type_seen` nearest it can reach and may use, by path length, ties by ID.
+    /// Listed by ID. Both what a brain is shown and what it is offered are drawn from this.
+    pub fn visible_objects_with_distance(&self, a: AgentId) -> Vec<(ObjectId, u32)> {
+        if self.objects.is_empty() {
+            return Vec::new();
+        }
+        let table = self.station.distances(self.agents[a.index()].pos);
+        let mut near: Vec<(u16, u32, ObjectId)> = self
+            .objects
+            .iter()
+            .filter(|o| self.has_access(a, o.id))
+            .filter_map(|o| self.station.distance_in(&table, o.pos).map(|d| (o.kind.0, d, o.id)))
+            .collect();
+        near.sort();
+        let mut out = Vec::new();
+        let mut taken = 0;
+        let mut kind = None;
+        for (k, d, id) in near {
+            if kind != Some(k) {
+                kind = Some(k);
+                taken = 0;
+            }
+            if taken < self.settings.objects_per_type_seen {
+                out.push((id, d));
+                taken += 1;
+            }
+        }
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    pub fn visible_objects(&self, a: AgentId) -> Vec<ObjectId> {
+        self.visible_objects_with_distance(a).into_iter().map(|(id, _)| id).collect()
+    }
+
     /// Whether a path leads from where the agent stands to `p`.
     pub fn reachable(&self, a: AgentId, p: Pos) -> bool {
         let from = self.agents[a.index()].pos;

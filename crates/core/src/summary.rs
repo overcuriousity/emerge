@@ -17,12 +17,14 @@ const SLOTS: usize = 11;
 
 fn action_slot(action: &Action) -> usize {
     match action {
-        Action::Gather { .. } => 0,
+        Action::Gather { .. } | Action::GatherFrom { .. } => 0,
         Action::Craft { .. } => 1,
         Action::Consume { .. } => 2,
-        Action::Rest { .. } => 3,
+        Action::Rest { .. } | Action::RestAt { .. } => 3,
         Action::Wait { .. } => 4,
         Action::Move { .. } => 5,
+        Action::Put { .. } => 6,
+        Action::Take { .. } => 7,
     }
 }
 

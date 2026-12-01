@@ -71,6 +71,10 @@ pub struct Settings {
     pub stress_half_life_minutes: f64,
     pub stress_per_health_lost: f64,
     pub walk_minutes_per_tile: f64,
+    pub put_minutes: u32,
+    pub take_minutes: u32,
+    pub handle_units: f64,
+    pub objects_per_type_seen: usize,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -110,6 +114,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("stress_half_life_minutes", s.stress_half_life_minutes),
         ("stress_per_health_lost", s.stress_per_health_lost),
         ("walk_minutes_per_tile", s.walk_minutes_per_tile),
+        ("handle_units", s.handle_units),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
@@ -118,7 +123,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         }
     }
     // Every action must take at least one minute, or time would not advance.
-    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes)];
+    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes), ("put_minutes", s.put_minutes), ("take_minutes", s.take_minutes)];
     for (name, value) in durations {
         if value == 0 {
             return Err(invalid(F, name, "must be at least 1"));

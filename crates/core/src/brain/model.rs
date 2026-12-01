@@ -17,8 +17,11 @@ fn minutes_of(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings)
             let amount = consume_amount(&def.effects, &obs.needs, obs.holdings[good.index()], s.consume_max_units);
             return consume_minutes(amount, def.minutes_per_unit, s.consume_minutes);
         }
-        Action::Rest { minutes } | Action::Wait { minutes } => minutes,
+        Action::Rest { minutes } | Action::Wait { minutes } | Action::RestAt { minutes, .. } => minutes,
         Action::Move { .. } => 0,
+        Action::GatherFrom { .. } => s.gather_minutes,
+        Action::Put { .. } => s.put_minutes,
+        Action::Take { .. } => s.take_minutes,
     };
     m as u64
 }
@@ -80,6 +83,8 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
             }
         }
         Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => {}
+        // Modelled with the station observation.
+        Action::GatherFrom { .. } | Action::Put { .. } | Action::Take { .. } | Action::RestAt { .. } => {}
     }
 
     out.health = needs.health;

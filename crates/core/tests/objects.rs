@@ -120,3 +120,205 @@ fn a_station_run_saves_and_loads() {
     v["world"]["objects"][0]["outputs"].as_array_mut().unwrap().clear();
     assert!(Simulation::load(&serde_json::to_vec(&v).unwrap()).is_err());
 }
+
+// ---------------------------------------------------------------- Task 4: using objects
+
+/// The fixture world with luck switched off.
+fn calm() -> World {
+    let mut w = world();
+    w.settings.fail_chance_base = 0.0;
+    w.settings.fail_chance_min = 0.0;
+    w
+}
+
+fn stand_at(w: &mut World, a: u32, object: ObjectId) {
+    let p = w.objects[object.index()].pos;
+    w.agents[a as usize].pos = p;
+    w.agents[a as usize].room = w.station.room_at(p);
+}
+
+/// Starts and finishes an action at once, as the run loop would after the walk.
+fn act(w: &mut World, a: u32, action: Action) -> Outcome {
+    assert!(is_legal(w, AgentId(a), &action), "{action:?} not legal");
+    let took = start(w, AgentId(a), &action);
+    let end = Minutes(w.now.0 + took.0);
+    let out = finish(w, AgentId(a), &action, end, &mut rng());
+    w.now = end;
+    out
+}
+
+fn rng() -> SimRng {
+    use rand::SeedableRng;
+    SimRng::seed_from_u64(1)
+}
+
+#[test]
+fn gather_from_moves_goods_from_the_output_buffer() {
+    let mut w = calm();
+    let (tap, water) = (object_of(&w, "tap"), good(&w.catalogue, "water"));
+    assert_eq!(place_of(&w, AgentId(1), &Action::GatherFrom { object: tap, good: water }), Some(at(5, 1)));
+    stand_at(&mut w, 1, tap);
+    let out = act(&mut w, 1, Action::GatherFrom { object: tap, good: water });
+    assert_eq!(out, Outcome::Got { good: water, qty: Qty::units(4) });
+    assert_eq!(w.objects[tap.index()].outputs[water.index()], Qty::units(6));
+    assert_eq!(w.agents[1].holdings[water.index()], Qty::units(6));
+    assert!(w.agents[1].skills.gather > 0.0);
+    assert_eq!(w.check_conservation(), Ok(()));
+}
+
+#[test]
+fn gather_from_happens_after_the_walk() {
+    let mut sim = build_station(1, BrainKind::Random);
+    let (tap, water) = (object_of(&sim.world, "tap"), good(&sim.world.catalogue, "water"));
+    for i in 0..4 {
+        sim.set_brain(AgentId(i), AnyBrain::Scripted(ScriptedBrain { choice: Choice::Plan(vec![Action::Wait { minutes: 30 }]) }));
+    }
+    sim.set_brain(AgentId(1), AnyBrain::Scripted(ScriptedBrain { choice: Choice::Plan(vec![Action::GatherFrom { object: tap, good: water }]) }));
+    let mut v = VecSink::default();
+    sim.run_until(Minutes(20), &mut v);
+    let mine: Vec<&EventKind> = v.events.iter().filter(|e| e.agent == AgentId(1)).map(|e| &e.kind).collect();
+    assert!(matches!(mine[0], EventKind::Started(Action::Move { .. })), "{mine:?}");
+    assert!(mine.contains(&&EventKind::Started(Action::GatherFrom { object: tap, good: water })), "{mine:?}");
+    assert_eq!(sim.world.agents[1].pos, at(5, 1));
+}
+
+#[test]
+fn put_into_a_hopper_and_into_storage() {
+    let mut w = calm();
+    let (hydro, shelf) = (object_of(&w, "hydroponics"), object_of(&w, "shelf"));
+    let (water, plants, meal) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"), good(&w.catalogue, "meal"));
+    stand_at(&mut w, 0, hydro);
+    act(&mut w, 0, Action::Put { good: water, into: Some(hydro) });
+    assert_eq!(w.objects[hydro.index()].inputs[water.index()], Qty::units(2));
+    assert_eq!(w.agents[0].holdings[water.index()], Qty::ZERO);
+    w.agents[0].holdings[meal.index()] = Qty::units(1);
+    w.ledger.add_inflow(meal, Qty::units(1));
+    assert!(!is_legal(&w, AgentId(0), &Action::Put { good: meal, into: Some(hydro) }));
+    stand_at(&mut w, 0, shelf);
+    act(&mut w, 0, Action::Put { good: plants, into: Some(shelf) });
+    assert_eq!(w.objects[shelf.index()].stored[plants.index()], Qty::units(7));
+    assert_eq!(w.check_conservation(), Ok(()));
+}
+
+#[test]
+fn put_respects_caps() {
+    let mut w = calm();
+    let (hydro, water) = (object_of(&w, "hydroponics"), good(&w.catalogue, "water"));
+    w.catalogue.objects[w.objects[hydro.index()].kind.index()].input_cap = Qty::units(1);
+    w.objects[hydro.index()].inputs[water.index()] = Qty(800);
+    w.ledger.add_inflow(water, Qty(800));
+    stand_at(&mut w, 0, hydro);
+    act(&mut w, 0, Action::Put { good: water, into: Some(hydro) });
+    assert_eq!(w.objects[hydro.index()].inputs[water.index()], Qty::units(1));
+    assert_eq!(w.agents[0].holdings[water.index()], Qty(1800));
+    assert!(!is_legal(&w, AgentId(0), &Action::Put { good: water, into: Some(hydro) }), "full");
+    assert_eq!(w.check_conservation(), Ok(()));
+}
+
+#[test]
+fn take_from_storage_and_floor() {
+    let mut w = calm();
+    let (shelf, water, plants) = (object_of(&w, "shelf"), good(&w.catalogue, "water"), good(&w.catalogue, "plants"));
+    stand_at(&mut w, 2, shelf);
+    act(&mut w, 2, Action::Take { good: plants, from: Some(shelf) });
+    assert_eq!(w.agents[2].holdings[plants.index()], Qty::units(6));
+    assert_eq!(w.objects[shelf.index()].stored[plants.index()], Qty::units(1));
+    assert_eq!(w.check_conservation(), Ok(()));
+    assert!(!is_legal(&w, AgentId(2), &Action::Take { good: water, from: None }), "nothing on the floor yet");
+    act(&mut w, 2, Action::Put { good: water, into: None });
+    assert_eq!(w.floor(RoomId(2))[water.index()], Qty::units(2));
+    assert_eq!(w.check_conservation(), Ok(()));
+    act(&mut w, 2, Action::Take { good: water, from: None });
+    assert_eq!(w.agents[2].holdings[water.index()], Qty::units(2));
+    assert_eq!(w.floor(RoomId(2))[water.index()], Qty::ZERO);
+    assert_eq!(w.check_conservation(), Ok(()));
+}
+
+#[test]
+fn others_cannot_use_an_owned_object() {
+    let w = calm();
+    let hydro = object_of(&w, "hydroponics");
+    let touches = |a: u32| {
+        candidates(&w, AgentId(a)).iter().any(|c| matches!(c, Action::GatherFrom { object, .. } | Action::Put { into: Some(object), .. } if *object == hydro))
+    };
+    assert!(touches(0));
+    assert!(!touches(1));
+    // The candidates are open, the floor ones included, and end with the wait.
+    let c = candidates(&w, AgentId(1));
+    assert!(c.contains(&Action::Put { good: good(&w.catalogue, "water"), into: None }));
+    assert!(matches!(c.last(), Some(Action::Wait { .. })));
+    assert!(c.iter().all(|a| is_legal(&w, AgentId(1), a)));
+}
+
+#[test]
+fn a_bed_takes_one_sleeper() {
+    let mut sim = build_station(1, BrainKind::Random);
+    let bed = object_of(&sim.world, "bed");
+    let sleep = Action::RestAt { object: bed, minutes: 480 };
+    for i in 0..4 {
+        let plan = if i < 2 { vec![sleep] } else { vec![Action::Wait { minutes: 30 }] };
+        sim.set_brain(AgentId(i), AnyBrain::Scripted(ScriptedBrain { choice: Choice::Plan(plan) }));
+    }
+    let mut v = VecSink::default();
+    sim.run_until(Minutes(400), &mut v);
+    let started: Vec<AgentId> = v.events.iter().filter(|e| e.kind == EventKind::Started(sleep)).map(|e| e.agent).collect();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(sim.world.objects[bed.index()].users, started);
+    // Leaving the bed frees it.
+    let mut w = calm();
+    stand_at(&mut w, 3, bed);
+    let took = start(&mut w, AgentId(3), &sleep);
+    assert_eq!(w.objects[bed.index()].users, vec![AgentId(3)]);
+    assert!(!is_legal(&w, AgentId(2), &sleep));
+    finish(&mut w, AgentId(3), &sleep, took, &mut rng());
+    assert!(w.objects[bed.index()].users.is_empty());
+}
+
+#[test]
+fn resting_in_a_bed_beats_the_floor() {
+    let mut w = calm();
+    let bed = object_of(&w, "bed");
+    let rest = w.catalogue.need("rest").unwrap().index();
+    w.settings.rest_options_minutes = vec![60];
+    stand_at(&mut w, 0, bed);
+    stand_at(&mut w, 1, bed);
+    w.agents[0].needs.fill[rest] = 0.2;
+    w.agents[1].needs.fill[rest] = 0.2;
+    act(&mut w, 0, Action::RestAt { object: bed, minutes: 60 });
+    w.now = Minutes(0);
+    act(&mut w, 1, Action::Rest { minutes: 60 });
+    let (in_bed, on_floor) = (w.agents[0].needs.fill[rest], w.agents[1].needs.fill[rest]);
+    assert!((in_bed - on_floor - 0.25).abs() < 1e-9, "{in_bed} vs {on_floor}");
+}
+
+#[test]
+fn awareness_is_bounded_and_nearest_first() {
+    let sim = build_station_with(1, BrainKind::Random, |cat, sc, _| {
+        let tap = cat.object("tap").unwrap();
+        let mut proto = sc.objects.iter().find(|o| o.kind == tap).unwrap().clone();
+        sc.objects.clear();
+        // Path lengths from (1,1): 10, 2, 7, 8, 10. By straight line (1,5) would be second.
+        for (x, y) in [(1, 5), (1, 3), (6, 1), (7, 3), (7, 5)] {
+            proto.pos = at(x, y);
+            sc.objects.push(proto.clone());
+        }
+    });
+    let seen: Vec<Pos> = sim.world.visible_objects(AgentId(0)).iter().map(|o| sim.world.objects[o.index()].pos).collect();
+    assert_eq!(seen, vec![at(1, 3), at(6, 1)]);
+}
+
+#[test]
+fn a_worn_out_object_cannot_be_used() {
+    let mut w = calm();
+    let (tap, hydro, bed) = (object_of(&w, "tap"), object_of(&w, "hydroponics"), object_of(&w, "bed"));
+    let water = good(&w.catalogue, "water");
+    for o in [tap, hydro, bed] {
+        w.objects[o.index()].condition = 0.0;
+    }
+    stand_at(&mut w, 0, tap);
+    assert!(!is_legal(&w, AgentId(0), &Action::GatherFrom { object: tap, good: water }));
+    stand_at(&mut w, 0, hydro);
+    assert!(!is_legal(&w, AgentId(0), &Action::Put { good: water, into: Some(hydro) }));
+    stand_at(&mut w, 0, bed);
+    assert!(!is_legal(&w, AgentId(0), &Action::RestAt { object: bed, minutes: 480 }));
+}

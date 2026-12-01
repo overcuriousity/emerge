@@ -65,3 +65,9 @@ stress_per_health_lost = 0.0
 # Stage 2: the station.
 # Minutes to walk one tile (a tile is a metre): 84 tiles take a minute.
 walk_minutes_per_tile = 0.012
+# Minutes to put a good down or take it up, and the most moved at once by a put, a take or a gather from an object.
+put_minutes = 1
+take_minutes = 1
+handle_units = 4.0
+# How many objects of each type an agent knows of: the nearest it may use.
+objects_per_type_seen = 2
