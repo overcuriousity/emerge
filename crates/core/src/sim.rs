@@ -99,10 +99,10 @@ impl Simulation {
             }
 
             let next = self.next_action(id, sink);
-            action::start(&mut self.world, id, &next);
+            let takes = action::start(&mut self.world, id, &next);
             sink.event(&Event { at, agent: id, kind: EventKind::Started(next) });
             self.courses[i].current = Some(next);
-            let wake = Minutes(at.0.saturating_add(action::duration(&self.world, &next).0.max(1)));
+            let wake = Minutes(at.0.saturating_add(takes.0.max(1)));
             self.queue.push(Reverse((wake, self.rng.random::<u64>(), id)));
         }
         if self.world.now < end {

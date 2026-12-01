@@ -174,10 +174,10 @@ fn print_summary(sim: &Simulation, sum: &Summary, args: &RunArgs, from: Minutes,
     if !routines.is_empty() {
         println!("routines         {:.1} per living agent", routines.iter().sum::<usize>() as f64 / routines.len() as f64);
     }
-    let mut made = [0u64; 4];
+    let mut made = [0u64; 5];
     for agent in w.agents.iter() {
         if let AnyBrain::Readable(b) = sim.brain(agent.id) {
-            for (total, n) in made.iter_mut().zip([b.made.habit, b.made.known, b.made.searched, b.made.experiment]) {
+            for (total, n) in made.iter_mut().zip([b.made.habit, b.made.known, b.made.searched, b.made.experiment, b.made.idle]) {
                 *total += n;
             }
         }
@@ -185,7 +185,7 @@ fn print_summary(sim: &Simulation, sum: &Summary, args: &RunArgs, from: Minutes,
     let all: u64 = made.iter().sum();
     if all > 0 {
         let share = |n: u64| n as f64 * 100.0 / all as f64;
-        println!("decided by       habit {:.1}%, known routine {:.1}%, fresh search {:.1}%, experiment {:.1}%", share(made[0]), share(made[1]), share(made[2]), share(made[3]));
+        println!("decided by       habit {:.1}%, known routine {:.1}%, fresh search {:.1}%, experiment {:.1}%, nothing worth doing {:.1}%", share(made[0]), share(made[1]), share(made[2]), share(made[3]), share(made[4]));
     }
     println!("events           {}", sum.events);
     println!("decisions        {}", sum.decisions);

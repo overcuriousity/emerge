@@ -66,6 +66,8 @@ pub struct Settings {
     pub search_width_base: usize,
     pub consume_max_units: f64,
     pub survival_level: u8,
+    pub stress_half_life_minutes: f64,
+    pub stress_per_health_lost: f64,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -102,6 +104,8 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("risk_caution_base", s.risk_caution_base),
         ("held_value_share", s.held_value_share),
         ("consume_max_units", s.consume_max_units),
+        ("stress_half_life_minutes", s.stress_half_life_minutes),
+        ("stress_per_health_lost", s.stress_per_health_lost),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
@@ -156,12 +160,18 @@ pub struct NeedDef {
     pub health_loss_per_day_when_empty: f64,
     pub rest_fill_per_hour: f64,
     pub target_days: f64,
+    /// The need is only felt below this fill. 1 means it is felt as soon as it is not full.
+    pub felt_below: f64,
+    /// How far stress mutes the need: 0 not at all, 1 completely at full stress.
+    pub stress_damping: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GoodDef {
     pub key: String,
     pub weight: f64,
+    /// Minutes it takes to consume one unit.
+    pub minutes_per_unit: f64,
     /// Fill added to a need per whole unit consumed.
     pub effects: Vec<(NeedId, f64)>,
 }
@@ -218,6 +228,14 @@ struct RawNeed {
     rest_fill_per_hour: f64,
     #[serde(default)]
     target_days: f64,
+    #[serde(default = "one")]
+    felt_below: f64,
+    #[serde(default)]
+    stress_damping: f64,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 #[derive(Deserialize)]
@@ -225,6 +243,8 @@ struct RawNeed {
 struct RawGood {
     key: String,
     weight: f64,
+    #[serde(default)]
+    minutes_per_unit: f64,
     #[serde(default)]
     effects: Vec<RawEffect>,
 }
@@ -283,6 +303,9 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         if ![n.drain_per_day, n.health_loss_per_day_when_empty, n.rest_fill_per_hour, n.target_days].into_iter().all(ok_rate) {
             return Err(invalid(F, entry, "rates must be non-negative numbers"));
         }
+        if !(n.felt_below > 0.0 && n.felt_below <= 1.0) || !(0.0..=1.0).contains(&n.stress_damping) {
+            return Err(invalid(F, entry, "felt_below must be above 0 and at most 1, stress_damping between 0 and 1"));
+        }
         if kind == NeedKind::Reserve && n.target_days <= 0.0 {
             return Err(invalid(F, entry, "a reserve need needs target_days above 0"));
         }
@@ -294,6 +317,8 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             health_loss_per_day_when_empty: n.health_loss_per_day_when_empty,
             rest_fill_per_hour: n.rest_fill_per_hour,
             target_days: n.target_days,
+            felt_below: n.felt_below,
+            stress_damping: n.stress_damping,
         });
     }
     let need_id = |key: &str| needs.iter().position(|n| n.key == key).map(|i| NeedId(i as u16));
@@ -304,8 +329,8 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         if goods.iter().any(|d: &GoodDef| d.key == g.key) {
             return Err(invalid(F, entry, "duplicate key"));
         }
-        if !ok_rate(g.weight) {
-            return Err(invalid(F, entry, "weight must be a non-negative number"));
+        if !ok_rate(g.weight) || !ok_rate(g.minutes_per_unit) {
+            return Err(invalid(F, entry, "weight and minutes_per_unit must be non-negative numbers"));
         }
         let mut effects = Vec::with_capacity(g.effects.len());
         for e in &g.effects {
@@ -315,7 +340,7 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             }
             effects.push((id, e.fill));
         }
-        goods.push(GoodDef { key: g.key.clone(), weight: g.weight, effects });
+        goods.push(GoodDef { key: g.key.clone(), weight: g.weight, minutes_per_unit: g.minutes_per_unit, effects });
     }
     let good_id = |key: &str| goods.iter().position(|g| g.key == key).map(|i| GoodId(i as u16));
 

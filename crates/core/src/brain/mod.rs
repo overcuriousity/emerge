@@ -31,6 +31,8 @@ pub struct Observation {
     /// Fill per need, with reserve needs computed from holdings.
     pub needs: Vec<f64>,
     pub health: f64,
+    /// Adrenalin, 0 to 1.
+    pub stress: f64,
     pub holdings: Vec<Qty>,
     pub carry_free: f64,
     pub traits: Traits,
@@ -60,6 +62,7 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         agent: a,
         needs,
         health: agent.needs.health,
+        stress: agent.needs.stress,
         holdings: agent.holdings.clone(),
         carry_free: (w.settings.carry_capacity - w.carried_weight(a)).max(0.0),
         traits: agent.traits,

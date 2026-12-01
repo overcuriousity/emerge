@@ -30,10 +30,27 @@ pub fn need_weight(cat: &Catalogue, s: &Settings, need: NeedId) -> f64 {
 /// How badly off the agent is: each need's emptiness, raised to the urgency exponent,
 /// weighted by its level. Zero when every need is full. Lower is better.
 pub fn dissatisfaction(needs: &[f64], cat: &Catalogue, s: &Settings) -> f64 {
+    dissatisfaction_under(needs, 0.0, cat, s)
+}
+
+/// How strongly a need is felt, 0 to 1: nothing above its set point, rising to 1 when empty.
+/// Stress mutes it as far as the need is damped, but less and less as the need empties:
+/// adrenalin hides a mild lack, never an empty need.
+pub fn felt(need: NeedId, fill: f64, stress: f64, cat: &Catalogue) -> f64 {
+    let def = &cat.needs[need.index()];
+    let emptiness = ((def.felt_below - fill) / def.felt_below).clamp(0.0, 1.0);
+    emptiness * (1.0 - stress.clamp(0.0, 1.0) * def.stress_damping * (1.0 - emptiness))
+}
+
+/// Dissatisfaction as the agent feels it at the given level of stress.
+pub fn dissatisfaction_under(needs: &[f64], stress: f64, cat: &Catalogue, s: &Settings) -> f64 {
     needs
         .iter()
         .enumerate()
-        .map(|(i, fill)| need_weight(cat, s, NeedId(i as u16)) * (1.0 - fill).max(0.0).powf(s.urgency_exponent))
+        .map(|(i, fill)| {
+            let need = NeedId(i as u16);
+            need_weight(cat, s, need) * felt(need, *fill, stress, cat).powf(s.urgency_exponent)
+        })
         .sum()
 }
 
@@ -42,8 +59,8 @@ pub fn dissatisfaction(needs: &[f64], cat: &Catalogue, s: &Settings) -> f64 {
 ///
 /// Without the second part an agent that looks only one step ahead would see no point in
 /// fetching anything, because nothing is gained until it is used.
-pub fn standing(needs: &[f64], holdings: &[Qty], cat: &Catalogue, s: &Settings) -> f64 {
-    let now = dissatisfaction(needs, cat, s);
+pub fn standing(needs: &[f64], holdings: &[Qty], stress: f64, cat: &Catalogue, s: &Settings) -> f64 {
+    let now = dissatisfaction_under(needs, stress, cat, s);
     let mut if_all_used = needs.to_vec();
     for (good, held) in cat.goods.iter().zip(holdings) {
         for (need, fill) in &good.effects {
@@ -51,7 +68,7 @@ pub fn standing(needs: &[f64], holdings: &[Qty], cat: &Catalogue, s: &Settings) 
             *f = (*f + fill * held.as_f64()).min(1.0);
         }
     }
-    -now + s.held_value_share * (now - dissatisfaction(&if_all_used, cat, s))
+    -now + s.held_value_share * (now - dissatisfaction_under(&if_all_used, stress, cat, s))
 }
 
 /// Dissatisfaction as a share of the worst possible, 0 (content) to 1 (every need empty).
@@ -63,10 +80,10 @@ pub fn distress(needs: &[f64], cat: &Catalogue, s: &Settings) -> f64 {
 /// Whether a need presses hard enough to break a habit or a plan: when it weighs as much as
 /// the most important kind of need does at `urgent_fill`. So a survival need presses once it
 /// falls below `urgent_fill`, while a higher need has to be emptier, or never presses at all.
-pub fn presses(need: NeedId, fill: f64, cat: &Catalogue, s: &Settings) -> bool {
+pub fn presses(need: NeedId, fill: f64, stress: f64, cat: &Catalogue, s: &Settings) -> bool {
     let heaviest = s.level_weights.iter().copied().fold(0.0, f64::max);
     let threshold = heaviest * (1.0 - s.urgent_fill).max(0.0).powf(s.urgency_exponent);
-    need_weight(cat, s, need) * (1.0 - fill).max(0.0).powf(s.urgency_exponent) > threshold
+    need_weight(cat, s, need) * felt(need, fill, stress, cat).powf(s.urgency_exponent) > threshold
 }
 
 /// The fall in dissatisfaction if one unit of the good were consumed now.
@@ -124,10 +141,10 @@ mod tests {
     #[test]
     fn a_survival_need_presses_below_urgent_fill_and_higher_needs_do_not() {
         let (cat, s) = (catalogue(), settings());
-        assert!(presses(NeedId(0), 0.2, &cat, &s));
-        assert!(!presses(NeedId(0), 0.3, &cat, &s));
-        assert!(!presses(N_RESERVES, 0.0, &cat, &s));
-        assert!(!presses(N_COMFORT, 0.0, &cat, &s));
+        assert!(presses(NeedId(0), 0.2, 0.0, &cat, &s));
+        assert!(!presses(NeedId(0), 0.3, 0.0, &cat, &s));
+        assert!(!presses(N_RESERVES, 0.0, 0.0, &cat, &s));
+        assert!(!presses(N_COMFORT, 0.0, 0.0, &cat, &s));
     }
 
     #[test]
@@ -143,15 +160,47 @@ mod tests {
         let (cat, s) = (catalogue(), settings());
         let needs = [0.2, 1.0, 1.0, 1.0, 1.0];
         let mut holdings = vec![Qty::ZERO; 3];
-        assert!(near(standing(&needs, &holdings, &cat, &s), -16.0 * 0.64));
+        assert!(near(standing(&needs, &holdings, 0.0, &cat, &s), -16.0 * 0.64));
         holdings[WATER.index()] = Qty::units(1);
-        assert!(near(standing(&needs, &holdings, &cat, &s), -16.0 * 0.64 + 0.5 * 16.0 * (0.64 - 0.3025)));
+        assert!(near(standing(&needs, &holdings, 0.0, &cat, &s), -16.0 * 0.64 + 0.5 * 16.0 * (0.64 - 0.3025)));
         // More than the need can take adds nothing.
         holdings[WATER.index()] = Qty::units(4);
-        let enough = standing(&needs, &holdings, &cat, &s);
+        let enough = standing(&needs, &holdings, 0.0, &cat, &s);
         holdings[WATER.index()] = Qty::units(40);
-        assert!(near(standing(&needs, &holdings, &cat, &s), enough));
+        assert!(near(standing(&needs, &holdings, 0.0, &cat, &s), enough));
         assert!(near(enough, -16.0 * 0.64 + 0.5 * 16.0 * 0.64));
+    }
+
+    #[test]
+    fn a_need_above_its_set_point_is_not_felt() {
+        let (mut cat, s) = (catalogue(), settings());
+        cat.needs[0].felt_below = 0.8;
+        assert!(near(dissatisfaction(&[0.9, 1.0, 1.0, 1.0, 1.0], &cat, &s), 0.0));
+        assert!(near(dissatisfaction(&[0.8, 1.0, 1.0, 1.0, 1.0], &cat, &s), 0.0));
+        // Halfway between the set point and empty.
+        assert!(near(dissatisfaction(&[0.4, 1.0, 1.0, 1.0, 1.0], &cat, &s), 16.0 * 0.25));
+        assert!(near(dissatisfaction(&[0.0, 1.0, 1.0, 1.0, 1.0], &cat, &s), 16.0));
+    }
+
+    #[test]
+    fn stress_mutes_the_needs_it_damps_and_no_others() {
+        let (mut cat, s) = (catalogue(), settings());
+        cat.needs[1].stress_damping = 1.0;
+        // Half empty: water is not damped, food is.
+        let peckish_and_thirsty = [0.5, 0.5, 1.0, 1.0, 1.0];
+        assert!(near(dissatisfaction_under(&peckish_and_thirsty, 0.0, &cat, &s), 2.0 * 16.0 * 0.25));
+        // At full stress a half-empty need is felt half as much: 0.5 x (1 - 0.5) = 0.25.
+        assert!(near(dissatisfaction_under(&peckish_and_thirsty, 1.0, &cat, &s), 16.0 * 0.25 + 16.0 * 0.0625));
+    }
+
+    #[test]
+    fn stress_never_hides_an_empty_need() {
+        let (mut cat, s) = (catalogue(), settings());
+        cat.needs[1].stress_damping = 1.0;
+        assert!(near(felt(NeedId(1), 0.0, 1.0, &cat), 1.0));
+        assert!(presses(NeedId(1), 0.0, 1.0, &cat, &s));
+        // A mild lack is hidden almost entirely.
+        assert!(felt(NeedId(1), 0.9, 1.0, &cat) < 0.02);
     }
 
     #[test]

@@ -3,13 +3,14 @@
 # Weight of an unmet need by Maslow level 1..5. Lower levels weigh more.
 level_weights = [16.0, 8.0, 4.0, 2.0, 1.0]
 urgency_exponent = 2.0
-# Below this fill a need counts as urgent and breaks habits.
+# A need presses (breaks habits and plans) when it weighs as much as a level-1 need at this fill.
 urgent_fill = 0.25
 
 carry_capacity = 20.0
 gather_minutes = 30
 gather_base_yield = 2.0
-consume_minutes = 5
+# The least time a consume takes; goods add time per unit (see the catalogue).
+consume_minutes = 2
 rest_options_minutes = [60, 480]
 wait_minutes = 30
 
@@ -52,7 +53,12 @@ trait_mean = 0.5
 # Sequences the search keeps per step: per_depth x depth + base.
 search_width_per_depth = 2
 search_width_base = 2
-# The most of a good used up in one consume, in units.
-consume_max_units = 1.0
+# The most of a good used up in one consume, in units. Agents eat and drink until satisfied.
+consume_max_units = 8.0
 # Needs up to this Maslow level count as survival needs when reserves are judged.
 survival_level = 1
+
+# Adrenalin. Stress rises by this much per unit of health lost and fades with this half-life.
+# While it lasts it mutes the needs that the catalogue marks with stress_damping.
+stress_half_life_minutes = 60.0
+stress_per_health_lost = 5.0

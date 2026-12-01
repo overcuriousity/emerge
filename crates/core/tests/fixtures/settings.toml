@@ -57,3 +57,7 @@ search_width_base = 2
 consume_max_units = 1.0
 # Needs up to this Maslow level count as survival needs when reserves are judged.
 survival_level = 1
+
+# Added with stress; off in the frozen fixture.
+stress_half_life_minutes = 60.0
+stress_per_health_lost = 0.0

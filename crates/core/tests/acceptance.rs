@@ -42,8 +42,9 @@ fn agents_form_routines_and_do_not_just_wait() {
         made.known += brain.made.known;
         made.searched += brain.made.searched;
         made.experiment += brain.made.experiment;
+        made.idle += brain.made.idle;
     }
-    let total = (made.habit + made.known + made.searched + made.experiment) as f64;
+    let total = (made.habit + made.known + made.searched + made.experiment + made.idle) as f64;
     println!("decisions: {made:?}");
     assert_eq!(total as u64, sum.decisions);
     let remembered = (made.habit + made.known) as f64 / total;

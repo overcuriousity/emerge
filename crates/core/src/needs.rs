@@ -12,6 +12,9 @@ pub struct Needs {
     /// Fill per need, 0 (empty) to 1 (full), indexed by `NeedId`. Reserve needs hold 0 here.
     pub fill: Vec<f64>,
     pub health: f64,
+    /// Adrenalin, 0 to 1. Rises as health is lost, fades by half-lives, and mutes some needs.
+    #[serde(default)]
+    pub stress: f64,
     /// The moment `fill` and `health` are valid for.
     pub at: Minutes,
 }
@@ -19,7 +22,7 @@ pub struct Needs {
 impl Needs {
     pub fn new(cat: &Catalogue, start_fill: f64, at: Minutes) -> Needs {
         let fill = cat.needs.iter().map(|n| if n.kind == NeedKind::Drain { start_fill } else { 0.0 }).collect();
-        Needs { fill, health: 1.0, at }
+        Needs { fill, health: 1.0, stress: 0.0, at }
     }
 
     /// Moves the clock to `to`. Drain needs fall (or rise, for needs that rest refills while
@@ -31,6 +34,7 @@ impl Needs {
         }
         let days = (to.0 - self.at.0) as f64 / DAY as f64;
         let mut harmful_need_empty = false;
+        let health_before = self.health;
         for (def, fill) in cat.needs.iter().zip(self.fill.iter_mut()) {
             if def.kind != NeedKind::Drain {
                 continue;
@@ -58,6 +62,9 @@ impl Needs {
                 harmful_need_empty = true;
             }
         }
+        let lost = (health_before - self.health).max(0.0);
+        let faded = if s.stress_half_life_minutes > 0.0 { self.stress * 0.5f64.powf(days * DAY as f64 / s.stress_half_life_minutes) } else { 0.0 };
+        self.stress = (faded + lost * s.stress_per_health_lost).clamp(0.0, 1.0);
         if resting && !harmful_need_empty {
             self.health += s.health_recovery_per_day * days;
         }
@@ -142,6 +149,24 @@ mod tests {
         n.advance(&cat, &s, Minutes(50), false);
         assert_eq!(n.fill, before.fill);
         assert_eq!(n.at, Minutes(100));
+    }
+
+    #[test]
+    fn stress_rises_as_health_is_lost_and_fades_by_half_lives() {
+        let (cat, mut s) = (catalogue(), settings());
+        s.stress_per_health_lost = 2.0;
+        s.stress_half_life_minutes = 60.0;
+        let mut n = Needs::new(&cat, 1.0, Minutes(0));
+        n.advance(&cat, &s, Minutes(600), false);
+        assert!(near(n.stress, 0.0), "no health lost, no stress");
+        n.fill[WATER] = 0.0;
+        n.advance(&cat, &s, Minutes(660), false);
+        // One hour without water costs 0.5 / 24 health.
+        assert!(near(n.stress, 2.0 * 0.5 / 24.0));
+        n.fill[WATER] = 1.0;
+        let before = n.stress;
+        n.advance(&cat, &s, Minutes(720), false);
+        assert!(near(n.stress, before / 2.0));
     }
 
     #[test]

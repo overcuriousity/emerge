@@ -1,18 +1,22 @@
 //! The brain's own expectation of what an action will do, worked out from the observation alone.
 //! It never reads the world, so it can be wrong.
 
-use crate::action::{Action, consume_amount, fail_chance};
+use crate::action::{Action, consume_amount, consume_minutes, fail_chance};
 use crate::brain::Observation;
 use crate::data::{Catalogue, NeedKind, Settings};
 use crate::needs::Needs;
 use crate::units::{GoodId, Minutes, NO_ROOM, NeedId, Qty, RecipeId};
 use crate::world::reserve_fill;
 
-fn minutes_of(action: &Action, cat: &Catalogue, s: &Settings) -> u64 {
+fn minutes_of(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings) -> u64 {
     let m = match *action {
         Action::Gather { .. } => s.gather_minutes,
         Action::Craft { recipe } => cat.recipes[recipe.index()].minutes,
-        Action::Consume { .. } => s.consume_minutes,
+        Action::Consume { good } => {
+            let def = &cat.goods[good.index()];
+            let amount = consume_amount(&def.effects, &obs.needs, obs.holdings[good.index()], s.consume_max_units);
+            return consume_minutes(amount, def.minutes_per_unit, s.consume_minutes);
+        }
         Action::Rest { minutes } | Action::Wait { minutes } => minutes,
     };
     m as u64
@@ -33,9 +37,9 @@ fn scaled(qty: Qty, factor: f64) -> Qty {
 /// holdings and observed stock changed by the expected yield, reserves recomputed.
 pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings) -> Observation {
     let mut out = obs.clone();
-    out.now = Minutes(obs.now.0 + minutes_of(action, cat, s));
+    out.now = Minutes(obs.now.0 + minutes_of(obs, action, cat, s));
 
-    let mut needs = Needs { fill: obs.needs.clone(), health: obs.health, at: obs.now };
+    let mut needs = Needs { fill: obs.needs.clone(), health: obs.health, stress: obs.stress, at: obs.now };
     needs.advance(cat, s, out.now, matches!(action, Action::Rest { .. }));
 
     match *action {
@@ -78,6 +82,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
     }
 
     out.health = needs.health;
+    out.stress = needs.stress;
     out.needs = needs.fill;
     for (i, def) in cat.needs.iter().enumerate() {
         if def.kind == NeedKind::Reserve {
@@ -110,11 +115,6 @@ pub fn options(obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Action> 
     out.extend(s.rest_options_minutes.iter().map(|m| Action::Rest { minutes: *m }));
     out.push(Action::Wait { minutes: s.wait_minutes });
     out
-}
-
-/// Minutes a sequence of actions takes.
-pub fn minutes_of_all(actions: &[Action], cat: &Catalogue, s: &Settings) -> u64 {
-    actions.iter().map(|a| minutes_of(a, cat, s)).sum()
 }
 
 #[cfg(test)]
@@ -172,6 +172,26 @@ mod tests {
         let cautious = forecast(&o, &a, &cat, &s).holdings[WATER.index()];
         assert_eq!(bold, Qty(2000 + 1950));
         assert_eq!(cautious, Qty(2000 + 1850));
+    }
+
+    #[test]
+    fn forecast_of_a_long_meal_matches_the_world() {
+        let (mut w, mut rng) = world_no_luck(1);
+        w.settings.consume_max_units = 8.0;
+        w.catalogue.goods[PLANTS.index()].minutes_per_unit = 20.0;
+        w.agents[0].needs.fill[1] = 0.5;
+        let o = observe(&w, A0);
+        let a = Action::Consume { good: PLANTS };
+        let f = forecast(&o, &a, &w.catalogue, &w.settings);
+        let took = start(&mut w, A0, &a);
+        assert_eq!(took, Minutes(40));
+        finish(&mut w, A0, &a, took, &mut rng);
+        w.now = took;
+        let real = observe(&w, A0);
+        assert_eq!(f.now, real.now);
+        assert_eq!(f.holdings, real.holdings);
+        assert!(near(f.needs[1], real.needs[1]));
+        assert!(near(f.stress, real.stress));
     }
 
     #[test]

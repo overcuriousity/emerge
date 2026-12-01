@@ -55,6 +55,7 @@ pub fn is_legal(w: &World, a: AgentId, action: &Action) -> bool {
     }
 }
 
+/// The nominal length of an action. A consume may take longer; [`start`] gives the real time.
 pub fn duration(w: &World, action: &Action) -> Minutes {
     let minutes = match *action {
         Action::Gather { .. } => w.settings.gather_minutes,
@@ -65,12 +66,21 @@ pub fn duration(w: &World, action: &Action) -> Minutes {
     Minutes(minutes as u64)
 }
 
-/// Called when the action begins. Removes recipe inputs and the consumed good.
+/// How long a consume of this amount takes: time per unit, but never less than the minimum.
+pub fn consume_minutes(amount: Qty, minutes_per_unit: f64, minimum: u32) -> u64 {
+    let by_amount = (amount.as_f64() * minutes_per_unit).ceil();
+    let by_amount = if by_amount.is_finite() && by_amount > 0.0 { by_amount as u64 } else { 0 };
+    by_amount.max(minimum as u64)
+}
+
+/// Called when the action begins. Removes recipe inputs and the consumed good, and says how
+/// long the action will take; for a consume that depends on how much is used.
 ///
 /// # Panics
 /// If the action is not legal for the agent. Callers check with [`is_legal`] first.
-pub fn start(w: &mut World, a: AgentId, action: &Action) {
+pub fn start(w: &mut World, a: AgentId, action: &Action) -> Minutes {
     assert!(is_legal(w, a, action), "illegal action {action:?} for {a:?}");
+    let mut takes = duration(w, action);
     match *action {
         Action::Craft { recipe } => {
             let inputs = w.catalogue.recipes[recipe.index()].inputs.clone();
@@ -87,9 +97,11 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) {
             agent.holdings[good.index()] = agent.holdings[good.index()].saturating_sub(amount);
             agent.consuming = amount;
             w.ledger.add_outflow(good, amount);
+            takes = Minutes(consume_minutes(amount, w.catalogue.goods[good.index()].minutes_per_unit, w.settings.consume_minutes));
         }
         Action::Gather { .. } | Action::Rest { .. } | Action::Wait { .. } => {}
     }
+    takes
 }
 
 /// How much of a good an agent uses up in one consume: at most `max_units`, at most what it holds,
@@ -306,6 +318,26 @@ mod tests {
         start(&mut w, A0, &a);
         finish(&mut w, A0, &a, Minutes(5), &mut rng);
         assert_eq!(w.agents[0].holdings[WATER.index()], Qty::units(2));
+    }
+
+    #[test]
+    fn a_consume_fills_the_need_in_one_sitting_and_takes_longer_the_more_is_used() {
+        let (mut w, mut rng) = world_no_luck(1);
+        w.settings.consume_max_units = 8.0;
+        w.catalogue.goods[WATER.index()].minutes_per_unit = 10.0;
+        w.agents[0].holdings[WATER.index()] = Qty::units(6);
+        w.ledger.inflow[WATER.index()] = w.ledger.inflow[WATER.index()].saturating_add(Qty::units(4));
+        w.agents[0].needs.fill[N_WATER] = 0.25;
+        let a = Action::Consume { good: WATER };
+        // 0.75 short at 0.25 per unit: three units, at ten minutes each.
+        assert_eq!(start(&mut w, A0, &a), Minutes(30));
+        assert_eq!(w.agents[0].holdings[WATER.index()], Qty::units(3));
+        finish(&mut w, A0, &a, Minutes(30), &mut rng);
+        assert!(near(w.agents[0].needs.fill[N_WATER], 0.25 - 30.0 / 1440.0 + 0.75));
+        // A small top-up still takes the minimum time.
+        w.agents[0].needs.fill[N_WATER] = 0.95;
+        assert_eq!(start(&mut w, A0, &a), Minutes(5));
+        assert_eq!(w.check_conservation(), Ok(()));
     }
 
     #[test]

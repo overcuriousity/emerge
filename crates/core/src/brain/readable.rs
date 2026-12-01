@@ -43,7 +43,7 @@ pub fn rate_between(start: &Observation, end: &Observation, cat: &Catalogue, s: 
         return 0.0;
     }
     let idle = forecast(start, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s);
-    (standing(&end.needs, &end.holdings, cat, s) - standing(&idle.needs, &idle.holdings, cat, s)) / minutes as f64
+    (standing(&end.needs, &end.holdings, end.stress, cat, s) - standing(&idle.needs, &idle.holdings, idle.stress, cat, s)) / minutes as f64
 }
 
 struct Node {
@@ -231,6 +231,9 @@ pub struct DecisionCounts {
     pub searched: u64,
     /// Tried a random sequence.
     pub experiment: u64,
+    /// Looked, found nothing worth doing, and waited.
+    #[serde(default)]
+    pub idle: u64,
 }
 
 /// The first brain: it searches a few steps ahead, remembers what paid off, sticks with what
@@ -280,7 +283,7 @@ impl ReadableBrain {
 
     /// Per need, whether it presses now.
     fn pressing(&self, obs: &Observation) -> Vec<bool> {
-        obs.needs.iter().enumerate().map(|(i, fill)| presses(NeedId(i as u16), *fill, &self.catalogue, &self.settings)).collect()
+        obs.needs.iter().enumerate().map(|(i, fill)| presses(NeedId(i as u16), *fill, obs.stress, &self.catalogue, &self.settings)).collect()
     }
 
     /// Records one more run of a routine at the given realised rate.
@@ -325,7 +328,9 @@ impl Brain for ReadableBrain {
         }
 
         // Good enough beats best: keep the habit while it serves and nothing is pressing.
-        let can_do = |r: &Routine| can_be_carried_out(&r.actions, obs, candidates, &self.catalogue, s);
+        // A remembered routine counts only if every step can be done and it is expected to gain
+        // something now. What it earned in the past says nothing if the need it served is met.
+        let can_do = |r: &Routine| expected_rate(&r.actions, obs, candidates, &self.catalogue, s).is_some_and(|rate| rate > 0.0);
         let pressed = self.pressing(obs).iter().any(|p| *p);
         if let Some(habit) = self.last.and_then(|i| self.routines.get(i))
             && !pressed
@@ -340,6 +345,13 @@ impl Brain for ReadableBrain {
         // Otherwise look: what a fresh search finds, against what is already known to work.
         let found = search(obs, candidates, &self.catalogue, s, rng).swap_remove(0);
         let known = self.routines.iter().filter(|r| can_do(r)).max_by(|a, b| a.mean_rate.total_cmp(&b.mean_rate));
+        // Nothing found or remembered is better than doing nothing: do nothing.
+        let best = known.map_or(found.rate, |r| r.mean_rate.max(found.rate));
+        if best <= 0.0 {
+            let wait = candidates.iter().copied().find(|a| matches!(a, Action::Wait { .. })).unwrap_or(Action::Wait { minutes: s.wait_minutes });
+            self.made.idle += 1;
+            return Choice::Plan(vec![wait]);
+        }
         match known {
             Some(routine) if routine.mean_rate > found.rate => {
                 let actions = routine.actions.clone();
@@ -381,20 +393,21 @@ impl Brain for ReadableBrain {
     }
 }
 
-/// Whether, as far as the agent can foresee, every step of the sequence can be done in turn.
-pub fn can_be_carried_out(actions: &[Action], obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings) -> bool {
-    let Some((first, rest)) = actions.split_first() else { return false };
+/// What the agent expects the sequence to gain per minute if started now, or nothing if,
+/// as far as it can foresee, some step cannot be done.
+pub fn expected_rate(actions: &[Action], obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings) -> Option<f64> {
+    let (first, rest) = actions.split_first()?;
     if !candidates.contains(first) {
-        return false;
+        return None;
     }
     let mut state = forecast(obs, first, cat, s);
     for step in rest {
         if !options(&state, cat, s).contains(step) {
-            return false;
+            return None;
         }
         state = forecast(&state, step, cat, s);
     }
-    true
+    Some(rate_between(obs, &state, cat, s))
 }
 
 #[cfg(test)]
@@ -455,6 +468,40 @@ mod routine_tests {
         b.last = Some(0);
         b.aspiration = 0.1;
         assert_eq!(b.decide(&o, &options(&o, &cat, &s), &mut rng(1)), Choice::Plan(vec![REST_60]));
+    }
+
+    #[test]
+    fn an_agent_with_nothing_to_gain_waits() {
+        let (cat, s) = (catalogue(), settings());
+        let mut b = brain();
+        let mut o = obs_with(&[1.0, 1.0, 1.0, 1.0, 1.0]);
+        // Looking one step ahead, so that no far-off shortage comes into view.
+        o.traits.iq = 70.0;
+        // Enough in hand for three days, so fetching more gains nothing either.
+        o.holdings = vec![Qty::units(12), Qty::units(8), Qty::ZERO];
+        let mut cat2 = cat.clone();
+        for need in &mut cat2.needs {
+            need.felt_below = 0.5;
+        }
+        let mut b2 = ReadableBrain::new(&cat2, &s_no_experiment());
+        assert_eq!(b2.decide(&o, &options(&o, &cat2, &s), &mut rng(1)), Choice::Plan(vec![Action::Wait { minutes: 30 }]));
+        // With every need felt all the way up, the same agent finds something worth doing.
+        assert_ne!(b.decide(&o, &options(&o, &cat, &s), &mut rng(1)), Choice::Plan(vec![Action::Wait { minutes: 30 }]));
+    }
+
+    #[test]
+    fn a_habit_that_would_gain_nothing_now_is_dropped() {
+        let (cat, s) = (catalogue(), settings());
+        let mut b = brain();
+        // Not thirsty at all, but tired: drinking is the habit, resting is what would help.
+        let o = obs_with(&[1.0, 1.0, 0.3, 1.0, 1.0]);
+        b.routines.push(Routine { actions: vec![DRINK], mean_rate: 0.5, runs: 50 });
+        b.last = Some(0);
+        b.aspiration = 0.1;
+        match b.decide(&o, &options(&o, &cat, &s), &mut rng(1)) {
+            Choice::Plan(p) => assert!(matches!(p[0], Action::Rest { .. }), "{p:?}"),
+            c => panic!("{c:?}"),
+        }
     }
 
     #[test]

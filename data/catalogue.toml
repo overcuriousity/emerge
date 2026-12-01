@@ -1,7 +1,13 @@
 # Needs, goods and recipes. Adding a type means editing this file, not the code.
+#
+# felt_below: a need is not felt above this fill (thirst and hunger have a set point).
+# stress_damping: how far adrenalin mutes the need, 0 not at all to 1 completely.
+# minutes_per_unit: how long one unit of a good takes to eat or drink.
 
 [[need]]
 key = "water"
+felt_below = 0.85
+stress_damping = 0.3
 level = 1
 kind = "drain"
 drain_per_day = 1.0
@@ -9,6 +15,8 @@ health_loss_per_day_when_empty = 0.5
 
 [[need]]
 key = "food"
+felt_below = 0.8
+stress_damping = 0.8
 level = 1
 kind = "drain"
 drain_per_day = 0.5
@@ -16,6 +24,8 @@ health_loss_per_day_when_empty = 0.1
 
 [[need]]
 key = "rest"
+felt_below = 0.8
+stress_damping = 0.8
 level = 1
 kind = "drain"
 drain_per_day = 1.0
@@ -24,12 +34,14 @@ rest_fill_per_hour = 0.125
 
 [[need]]
 key = "reserves"
+stress_damping = 0.5
 level = 2
 kind = "reserve"
 target_days = 3.0
 
 [[need]]
 key = "comfort"
+stress_damping = 1.0
 level = 4
 kind = "drain"
 drain_per_day = 0.5
@@ -37,16 +49,19 @@ health_loss_per_day_when_empty = 0.0
 
 [[good]]
 key = "water"
+minutes_per_unit = 2.0
 weight = 1.0
 effects = [{ need = "water", fill = 0.25 }]
 
 [[good]]
 key = "plants"
+minutes_per_unit = 15.0
 weight = 1.0
 effects = [{ need = "food", fill = 0.2 }]
 
 [[good]]
 key = "meal"
+minutes_per_unit = 30.0
 weight = 1.0
 effects = [{ need = "food", fill = 0.4 }, { need = "comfort", fill = 0.3 }]
 

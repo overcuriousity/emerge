@@ -55,10 +55,11 @@ On the development machine, 20 agents with readable brains, seed 1:
 
 | Simulated | Wall clock | Alive at the end |
 | --- | --- | --- |
-| 1 year | 3.5 s | 20 of 20 |
-| 5 years | 17 s | 20 of 20 |
-| 50 years | 162 s | 20 of 20 |
+| 1 year | 2.9 s | 20 of 20 |
+| 5 years | 15 s | 20 of 20 |
+| 50 years | 150 s | 20 of 20 |
 
+An agent takes about 27 actions a day: a few drinks, two or three meals, some fetching and cooking, and long rests.
 With random brains all 20 agents are dead within the first year.
 
 ## Layout
