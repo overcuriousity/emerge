@@ -6,6 +6,7 @@ This repository holds stages 1 and 2 of five: the brain socket, valuation and th
 
 - Design: `docs/superpowers/specs/2026-12-01-colony-core-design.md`
 - What is deferred: `docs/roadmap.md`
+- Stage 2 findings and handover: `docs/superpowers/stage-2-findings.md`
 - Plans: `docs/superpowers/plans/2026-12-01-stage-1-brain-and-valuation.md`, `docs/superpowers/plans/2026-12-01-stage-2-station.md`
 
 ## Run

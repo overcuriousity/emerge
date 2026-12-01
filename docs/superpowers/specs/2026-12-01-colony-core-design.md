@@ -428,3 +428,34 @@ Stage 1 (brain socket, valuation, readable brain, 20 agents without space) is bu
 - Health is not valued: an agent never rests in order to heal.
 - "Decide, then apply" is not yet needed, because agents cannot affect each other. It must be settled when they can.
 - The other minor findings of the stage 1 review are listed in the commit history of the review fix pass.
+
+## 17. Decided while building stage 2
+
+Stage 2 (the station) is built on branch `stage-2`. Details, every ruling with its cost, and the runs are in `docs/superpowers/stage-2-findings.md`. These decisions bind the later stages.
+
+**Decided by the owner**
+
+- **Owning and having access are different.** The engine records ownership and does not enforce it (section 5): anyone present can use or take from any object. Ownership matters through other agents (stage 3) and, later, locks.
+- **A brain must be able to foresee what the world does over time.** Whatever the world does to an agent over time from things the agent can see (breathing, machines venting into the air, spoilage, fouling, and every such mechanic added later), the brain's forecast does too. A gap here is a defect, not a tuning problem.
+- **Simulation quality is not traded for speed.** Speed work keeps results equal.
+
+**Claude's calls**
+
+- **The station has its own catalogue** (`data/station-catalogue.toml`), named by the scenario; the stage 1 harness keeps `data/catalogue.toml`.
+- **A body's goods are catalogue data** (`body`), not a setting.
+- **Each step of a plan is measured against idling for that step**, and the gains are summed; routines learn their rate the same way. Measured against idling for a whole plan, long plans looked better only for being long. This changed stage 1 histories; stage 1 acceptance still passes.
+- **Reserves count only what is left after the present lack is made good**, so eating when hungry does not spend reserves. This also changed stage 1 histories.
+- **Goods in hand count as if used, including the relief pressure using them would build.**
+- **The forecast runs machines as the world does**: whole runs, in turn, with their progress.
+
+**Measured**
+
+- The station does not survive: on seeds 1 to 3 everyone is dead within a year, of thirst and of fouled rooms. The air holds once agents can foresee it. Water is the open shortage.
+- A station of 40 living agents costs about 0.3 s per simulated day.
+- Agents rest about 91% of the time; part of it is forced by floor rest of 0.06 an hour and 20 beds for 40 agents.
+
+**Open**
+
+- Balancing the station's water.
+- Agents still do not maintain or switch machines (`Repair` is not valued, `Operate` is not offered).
+- The isolated test of paying for air (section 14, stage 2) moved to stage 3.
