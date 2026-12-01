@@ -441,6 +441,18 @@ steps = [{ put = "water", into = "stem_cell_farm" }, { put = "nutrients", into =
 
 # Fetch ice and melt it.
 [[routine]]
-agents = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+agents = "all"
 prior_rate = 0.01
 steps = [{ gather_from = "mining_probe", good = "ice" }, { craft = "melt" }, { consume = "water" }]
+
+# Refuel the probe with the electrolyser's hydrogen, sleep while it flies, and drink what it brings.
+[[routine]]
+agents = "all"
+prior_rate = 0.01
+steps = [{ gather_from = "electrolyser", good = "hydrogen" }, { put = "hydrogen", into = "mining_probe" }, { rest = 480 }, { gather_from = "mining_probe", good = "ice" }, { craft = "melt" }, { consume = "water" }]
+
+# Carry waste from the floor to the recycler and drink what it gives back.
+[[routine]]
+agents = "all"
+prior_rate = 0.01
+steps = [{ take = "waste" }, { put = "waste", into = "recycler" }, { rest = 60 }, { gather_from = "recycler", good = "water" }, { consume = "water" }]

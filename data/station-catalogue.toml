@@ -138,9 +138,11 @@ weight = 1.0
 key = "rare_earth"
 weight = 1.0
 
+# Hydrogen diffuses through anything: a twentieth of it is lost per day, wherever it is.
 [[good]]
 key = "hydrogen"
 weight = 1.0
+leak_per_day = 0.05
 
 [[good]]
 key = "oxygen"
@@ -200,8 +202,9 @@ power = -2.0
 [[object]]
 key = "electrolyser"
 input_cap = 40.0
-# A large hydrogen tank: when it is full the electrolyser stops, and with it the air.
-output_cap = 400.0
+# The hydrogen tank: when it is full the electrolyser stops, and with it the air. Hydrogen leaks,
+# so a full tank frees itself in time.
+output_cap = 40.0
 wear_per_day = 0.0005
 repair = [{ good = "parts", qty = 1.0 }]
 vents_to_air = ["oxygen"]
@@ -274,7 +277,8 @@ power = 0.3
 inputs = [{ good = "waste", qty = 1.0 }]
 outputs = [{ good = "water", qty = 0.6 }, { good = "nutrients", qty = 0.4 }]
 
-# One trip per process, in turn: ice, then ore, then rare earth.
+# One trip per process, in turn: ice, ore, ice, rare earth. Ice is on two trips of four, so that
+# the probe's 120 ice a day covers the 88 water the station uses (see README, "Measured").
 [[object]]
 key = "mining_probe"
 input_cap = 20.0
@@ -291,6 +295,12 @@ damage = 0.1
 minutes = 240
 inputs = [{ good = "hydrogen", qty = 2.0 }]
 outputs = [{ good = "ore", qty = 6.0 }]
+damage_chance = 0.05
+damage = 0.1
+[[object.process]]
+minutes = 240
+inputs = [{ good = "hydrogen", qty = 2.0 }]
+outputs = [{ good = "ice", qty = 40.0 }]
 damage_chance = 0.05
 damage = 0.1
 [[object.process]]

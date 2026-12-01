@@ -180,6 +180,7 @@ pub fn tick(w: &mut World, now: Minutes, rng: &mut SimRng) -> Vec<InfraEvent> {
 
     breathe(w, dt);
     spoil(w, dt, rng);
+    leak(w, dt, rng);
     foul(w, dt);
     events
 }
@@ -253,6 +254,39 @@ fn spoil(w: &mut World, dt: u64, rng: &mut SimRng) {
         }
         w.ledger.add_outflow(GoodId(g as u16), moved);
         w.ledger.add_inflow(into, moved);
+    }
+}
+
+/// Goods that leak are lost at their rate wherever they are: carried, in objects, on floors, in the
+/// air. A declared loss, booked as outflow. A good that does not leak draws no random number.
+fn leak(w: &mut World, dt: u64, rng: &mut SimRng) {
+    for g in 0..w.catalogue.goods.len() {
+        let per_day = w.catalogue.goods[g].leak_per_day;
+        if per_day <= 0.0 {
+            continue;
+        }
+        let share = (per_day * dt as f64 / DAY as f64).min(1.0);
+        let mut lost = Qty::ZERO;
+        let mut lose = |slot: &mut Qty| {
+            let part = decay_part(*slot, share, rng);
+            *slot = slot.saturating_sub(part);
+            lost = lost.saturating_add(part);
+        };
+        for agent in &mut w.agents {
+            lose(&mut agent.holdings[g]);
+        }
+        for o in &mut w.objects {
+            lose(&mut o.inputs[g]);
+            lose(&mut o.outputs[g]);
+            lose(&mut o.stored[g]);
+        }
+        for f in &mut w.floor {
+            lose(&mut f[g]);
+        }
+        if let Some(slot) = w.air.get_mut(g) {
+            lose(slot);
+        }
+        w.ledger.add_outflow(GoodId(g as u16), lost);
     }
 }
 

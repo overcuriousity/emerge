@@ -135,6 +135,49 @@ Use `--release`: the acceptance tests simulate several years and are very slow o
 
 ## Measured
 
+### Stage 3, Task 1: the station's water, and why the founders still die
+
+Status: **stopped at Task 1's stop rule; the decision is the owner's.** The thresholds are unchanged and not met.
+
+**The water budget** (test `the_water_budget_closes`, pure arithmetic over the shipped files).
+Per day, 40 founders drink 40 water; four hydroponics at 6 runs use 24; two stem-cell farms at 3 runs use 12; the probe burns 12 hydrogen, which is 12 water through the electrolyser: 88.
+The probe made 6 trips a day, every third for ice: 80 ice. That did not close.
+The probe now flies ice, ore, ice, rare earth (ice on two trips of four): 120 ice a day against 88, a margin of 36%.
+Farm water per run was not changed.
+
+**Hydrogen leaks** (decided by the owner): a twentieth of it per day, wherever it is, as a general mechanism (`leak_per_day` on any good). The electrolyser's tank is back to 40.
+
+**The owner's reading, checked.** With the tank at 400 and no leak (stage 2), the electrolyser on seeds 1 to 3 stopped 100 times in 40 days, every time for want of water and never on a full tank; the deaths of thirst did not follow a stop.
+With the tank at 40 and the leak, it stops on a full tank often (136 of 148 stops): hydrogen must be carried to the probe, and until a routine for that was seeded nobody did.
+So the reading was not what happened in stage 2, and it is what happens now.
+
+**Traced deaths** (seed 1; method of the stage 2 findings). Brain defects, each fixed with a test that failed first:
+
+1. *Phantom water.* An agent dying of thirst a minute from a shelf holding 108 water rated taking some at nothing. It carried 3.6 hydrogen, which counted as 46 water (the probe turns 2 hydrogen into 40 ice, a melt turns ice into water), so its thirst was already "filled" on paper. Then the same with waste counted as water by way of the recycler, which hid the worth of fetching ice.
+   What goods in hand could become is now counted in tiers by how many steps from use it is: each tier only for what the nearer ones leave unmet, at `chain_discount` per step; a machine's process counts as three steps (put in, run, collect).
+2. *Forgotten routines.* After a week no founder still knew the routines the scenario gave it: sixteen one-step plans it had happened to finish each remembered a higher rate than a routine never yet needed. Routines given by the scenario are no longer forgotten; the limit is on what an agent finds itself.
+
+Seeded routines added (scenario data): fetch ice and melt it, for everyone; refuel the probe with the electrolyser's hydrogen; carry waste from the floor to the recycler.
+
+**Where that leaves the station** (seeds 1 to 3, 40 founders, measured):
+
+| | Before | After the fixes above |
+| --- | --- | --- |
+| First death | day 6 to 10 | day 60 to 75 |
+| All dead by | day 30 | day 90 to 150 |
+| Deaths by cause | thirst | thirst, after the probe stopped |
+
+The founders do not live two years. What still kills, each shown by switching it off in a scratch run (not in the shipped data):
+
+- **The probe clogs.** It flies its loads in turn and stops when any output is full. Ore comes at 9 a day and nothing uses it, so its buffer (120) fills within two weeks of flying and no more ice comes (seed 3, day 45 to 75).
+- **The probe wears out.** A trip damages it with chance 0.05 by 0.1, so it is worn out after about 35 days of flying (seeds 1 and 2, day 60 to 90). Nobody repairs it: no agent values the condition of a machine, least of all one that is nobody's.
+- **Fouled rooms.** With the probe never clogged or damaged, water is solved (ice piles up to 3,000) and all 40 live for two months; then 109 of 119 deaths within 150 days are from waste on the floors, which nobody clears. A traced agent (seed 3, agent 29, day 54) died with every need met, resting in a fouled room: health is not valued, and what one step does for later steps (a cleaner room) is not credited, since each step is measured against idling for that step.
+- With fouling, damage and clogging all switched off, 34 to 37 of 40 are alive after a year; the rest died of hunger (10) and thirst (4), not yet traced.
+
+What would address them is either later work of this stage (health valued, wear foreseen, owners who care for their machines: Tasks 7 and 11) or a decision that is the owner's: who cares for the probe, which the plan keeps common and expects to be neglected, and which is the station's only source of water.
+
+**Speed.** With the founders alive, a simulated day of 40 agents cost 3.4 s: they hold more kinds of goods, so there is far more to consider at each decision than in stage 2's dying station. Three changes that leave every event hash equal brought it to about 1.7 s: the idle baseline is shared by sibling steps of the search, use values are worked out once per state, and routes are remembered within one search.
+
 ### Stage 2: the station
 
 On the development machine, `scenarios/station.toml`, 40 agents with readable brains, seed 1:

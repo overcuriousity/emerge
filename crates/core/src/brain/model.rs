@@ -108,10 +108,30 @@ fn would_produce(view: &ObjectView, def: &ObjectTypeDef, to: Minutes) -> bool {
     view.on && view.condition > 0.0 && !def.processes.is_empty() && to > view.as_of
 }
 
+/// Whether anything the object holds, as seen, would leak away between its `as_of` and `to`.
+fn would_leak(view: &ObjectView, cat: &Catalogue, to: Minutes) -> bool {
+    to > view.as_of
+        && cat.goods.iter().enumerate().any(|(g, def)| def.leak_per_day > 0.0 && (view.inputs[g] > Qty::ZERO || view.outputs[g] > Qty::ZERO || view.stored[g] > Qty::ZERO))
+}
+
+/// What is left of a quantity that leaks or decays at `per_day` after `days`.
+fn kept(qty: Qty, per_day: f64, days: f64) -> Qty {
+    qty.saturating_sub(scaled(qty, 1.0 - (-per_day * days).exp()))
+}
+
 /// Brings a machine's view up to `to`: the runs it is expected to finish meanwhile, whole runs in
 /// turn as the world does them, each needing its whole inputs (the air's counted as there), room
 /// for its whole outputs and, if it draws power, a live grid. Progress carries over.
-fn settle(view: &mut ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: bool, mut air: Option<&mut [Qty]>) {
+fn settle(view: &mut ObjectView, def: &ObjectTypeDef, cat: &Catalogue, to: Minutes, grid_up: bool, mut air: Option<&mut [Qty]>) {
+    if would_leak(view, cat, to) {
+        // What it held leaks for the whole time; what it makes meanwhile is counted whole.
+        let days = (to.0 - view.as_of.0) as f64 / DAY as f64;
+        for (g, good) in cat.goods.iter().enumerate().filter(|(_, good)| good.leak_per_day > 0.0) {
+            for slots in [&mut view.inputs, &mut view.outputs, &mut view.stored] {
+                slots[g] = kept(slots[g], good.leak_per_day, days);
+            }
+        }
+    }
     if !would_produce(view, def, to) {
         view.as_of = view.as_of.max(to);
         return;
@@ -158,10 +178,10 @@ fn settle(view: &mut ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: bool
 }
 
 /// The machine as the brain expects it to be at `to`, copied only if it would have produced.
-fn current<'a>(view: &'a ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: bool) -> std::borrow::Cow<'a, ObjectView> {
-    if would_produce(view, def, to) {
+fn current<'a>(view: &'a ObjectView, def: &ObjectTypeDef, cat: &Catalogue, to: Minutes, grid_up: bool) -> std::borrow::Cow<'a, ObjectView> {
+    if would_produce(view, def, to) || would_leak(view, cat, to) {
         let mut v = view.clone();
-        settle(&mut v, def, to, grid_up, None);
+        settle(&mut v, def, cat, to, grid_up, None);
         std::borrow::Cow::Owned(v)
     } else {
         std::borrow::Cow::Borrowed(view)
@@ -171,12 +191,12 @@ fn current<'a>(view: &'a ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: 
 /// Every view brought up to the observation's moment. For callers that read many views, such as
 /// a test comparing a forecast with the world.
 pub fn settled(obs: &Observation, cat: &Catalogue) -> Vec<ObjectView> {
-    obs.objects.iter().map(|v| current(v, &cat.objects[v.kind.index()], obs.now, obs.grid_up).into_owned()).collect()
+    obs.objects.iter().map(|v| current(v, &cat.objects[v.kind.index()], cat, obs.now, obs.grid_up).into_owned()).collect()
 }
 
 /// What the world does to the agent and what it sees while time passes, from what the observation
 /// shows: machines that vent into or draw from the air run, everyone breathes, ambient needs follow
-/// the air, food in hand spoils, and a fouled room drags down health and the needs it fouls.
+/// the air, food in hand spoils, goods that leak dwindle, and a fouled room drags down health and the needs it fouls.
 /// Whatever the world does over time, a brain should be able to expect.
 fn pass_time(out: &mut Observation, needs: &mut Needs, from: Minutes, cat: &Catalogue, s: &Settings) {
     let minutes = out.now.0.saturating_sub(from.0);
@@ -190,7 +210,7 @@ fn pass_time(out: &mut Observation, needs: &mut Needs, from: Minutes, cat: &Cata
         for view in objects.iter_mut() {
             let def = &cat.objects[view.kind.index()];
             if (!def.vents_to_air.is_empty() || !def.draws_from_air.is_empty()) && would_produce(view, def, now) {
-                settle(Arc::make_mut(view), def, now, grid_up, Some(air));
+                settle(Arc::make_mut(view), def, cat, now, grid_up, Some(air));
             }
         }
         for def in &cat.needs {
@@ -214,6 +234,11 @@ fn pass_time(out: &mut Observation, needs: &mut Needs, from: Minutes, cat: &Cata
             let part = scaled(out.holdings[g], 1.0 - (-def.spoil_per_day * days).exp());
             out.holdings[g] = out.holdings[g].saturating_sub(part);
             out.holdings[into.index()] = out.holdings[into.index()].saturating_add(part);
+        }
+    }
+    for (g, def) in cat.goods.iter().enumerate() {
+        if def.leak_per_day > 0.0 {
+            out.holdings[g] = kept(out.holdings[g], def.leak_per_day, days);
         }
     }
     if out.room.is_some() {
@@ -253,7 +278,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
         view.walk_minutes = 0;
         view.tiles = 0;
         let air = if air.len() == cat.goods.len() { Some(air.as_mut_slice()) } else { None };
-        settle(view, def, now, grid_up, air);
+        settle(view, def, cat, now, grid_up, air);
     }
 
     match *action {
@@ -422,7 +447,7 @@ pub fn options(obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Action> 
     let goods = || (0..cat.goods.len()).map(|i| GoodId(i as u16));
     for seen in &obs.objects {
         let def = &cat.objects[seen.kind.index()];
-        let view = &*current(seen, def, obs.now, obs.grid_up);
+        let view = &*current(seen, def, cat, obs.now, obs.grid_up);
         let object = view.id;
         let works = view.condition > 0.0;
         for good in goods() {
@@ -461,6 +486,45 @@ pub fn options(obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Action> 
     }
     out.push(Action::Wait { minutes: s.wait_minutes });
     out
+}
+
+/// Whether [`options`] would list this action in this state, worked out for the one action alone.
+/// The same rules, without building the whole list.
+pub fn offered(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings) -> bool {
+    let free_to_carry = obs.carry_free > NO_ROOM;
+    let good_ok = |g: GoodId| g.index() < cat.goods.len();
+    let seen = |object: ObjectId| {
+        obs.objects.iter().find(|v| v.id == object).map(|v| {
+            let def = &cat.objects[v.kind.index()];
+            (current(v, def, cat, obs.now, obs.grid_up), def)
+        })
+    };
+    match *action {
+        Action::Gather { source } => free_to_carry && obs.sources.iter().any(|v| v.id == source),
+        Action::Craft { recipe } => cat.recipes.get(recipe.index()).is_some_and(|def| {
+            obs.known_recipes.contains(&recipe)
+                && def.inputs.iter().all(|(g, q)| obs.holdings[g.index()] >= *q)
+                && (def.at.is_none() || machine_view(obs, recipe, cat).is_some())
+                && (def.power <= 0.0 || obs.grid_up)
+        }),
+        Action::Consume { good } => good_ok(good) && !cat.goods[good.index()].effects.is_empty() && obs.holdings[good.index()] > Qty::ZERO,
+        Action::Rest { minutes } => s.rest_options_minutes.contains(&minutes),
+        Action::GatherFrom { object, good } => good_ok(good) && free_to_carry && seen(object).is_some_and(|(v, _)| v.condition > 0.0 && v.outputs[good.index()] > Qty::ZERO),
+        Action::Put { good, into: Some(object) } => {
+            good_ok(good) && obs.holdings[good.index()] > Qty::ZERO && seen(object).is_some_and(|(v, def)| v.condition > 0.0 && room_in(&v, def, good) > Qty::ZERO)
+        }
+        Action::Take { good, from: Some(object) } => good_ok(good) && free_to_carry && seen(object).is_some_and(|(v, _)| v.stored[good.index()] > Qty::ZERO),
+        Action::RestAt { object, minutes } => {
+            s.rest_options_minutes.contains(&minutes) && seen(object).is_some_and(|(v, def)| v.condition > 0.0 && !def.need_effects.is_empty() && v.free_places)
+        }
+        Action::Repair { object } => seen(object).is_some_and(|(v, def)| v.condition < 1.0 && !def.repair.is_empty() && def.repair.iter().all(|(g, q)| obs.holdings[g.index()] >= *q)),
+        Action::Relieve { at: Some(object) } => seen(object).is_some_and(|(v, def)| v.condition > 0.0 && v.free_places && !relief_seen(&obs.needs, Some((&v, def)), cat).is_empty()),
+        Action::Put { good, into: None } => obs.room.is_some() && good_ok(good) && obs.holdings[good.index()] > Qty::ZERO,
+        Action::Take { good, from: None } => obs.room.is_some() && free_to_carry && good_ok(good) && obs.floor[good.index()] > Qty::ZERO,
+        Action::Relieve { at: None } => obs.room.is_some() && !relief_seen(&obs.needs, None, cat).is_empty(),
+        Action::Wait { minutes } => minutes == s.wait_minutes,
+        Action::Move { .. } | Action::Operate { .. } => false,
+    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,6 @@
 //! The shipped station, with readable brains. Uses the shipped data files.
 //!
-//! Tests marked ignored fail for the reason they name: in stage 2 nobody feeds the electrolyser,
-//! because no agent has a reason to keep a shared machine running (plan, open point 2), so the
-//! air runs out within days. They keep the plan's thresholds for when that changes.
+//! The survival tests keep the thresholds of the stage 2 plan.
 mod common;
 use colony_core::*;
 use common::*;
@@ -21,7 +19,6 @@ fn days_lived(sim: &Simulation, sum: &Summary) -> u64 {
 }
 
 #[test]
-#[ignore = "fails in stage 2: the air runs out (nobody feeds the electrolyser), see README"]
 fn the_station_keeps_most_founders_alive_for_two_years() {
     for seed in 1..=3 {
         let (sim, sum) = run(seed, BrainKind::Readable, 730);
@@ -40,7 +37,6 @@ fn the_grid_stays_up() {
 }
 
 #[test]
-#[ignore = "fails in stage 2: the air runs out (nobody feeds the electrolyser), see README"]
 fn the_air_holds() {
     let mut sim = build_shipped_station(1, BrainKind::Readable);
     let oxygen = sim.world.catalogue.good("oxygen").unwrap();
@@ -87,7 +83,6 @@ fn people_use_the_station() {
 }
 
 #[test]
-#[ignore = "fails in stage 2: everyone is dead within weeks (the air runs out), see README"]
 fn nobody_fouls_the_floor_for_long() {
     let (sim, _) = run(1, BrainKind::Readable, 365);
     let waste = sim.world.catalogue.good("waste").unwrap();
@@ -125,4 +120,42 @@ fn ten_years_in_the_station() {
         println!("  {} at ({}, {}): on {}, condition {:.2}", sim.world.catalogue.objects[o.kind.index()].key, o.pos.x, o.pos.y, o.on, o.condition);
     }
     assert_eq!(sim.world.check_conservation(), Ok(()));
+}
+
+/// Pure arithmetic over the shipped files, no run: what the probe can bring against what the
+/// station uses. The electrolyser's water is counted as the hydrogen the probe burns, since that
+/// is what it must make; the oxygen the farms vent already exceeds what is breathed.
+#[test]
+fn the_water_budget_closes() {
+    let cat = parse_catalogue(SHIPPED_STATION_CATALOGUE).unwrap();
+    let sc = parse_scenario(SHIPPED_STATION, &cat).unwrap();
+    let (water, ice, hydrogen) = (good(&cat, "water"), good(&cat, "ice"), good(&cat, "hydrogen"));
+    let of = |list: &[(GoodId, Qty)], g: GoodId| list.iter().filter(|(x, _)| *x == g).map(|(_, q)| q.as_f64()).sum::<f64>();
+
+    let (mut supply, mut demand, mut probe_hydrogen) = (0.0, 0.0, 0.0);
+    for o in &sc.objects {
+        let def = &cat.objects[o.kind.index()];
+        let cycle: f64 = def.processes.iter().map(|p| p.minutes as f64).sum();
+        if cycle <= 0.0 {
+            continue;
+        }
+        let cycles_per_day = DAY as f64 / cycle;
+        for p in &def.processes {
+            supply += of(&p.outputs, ice) * cycles_per_day;
+            if def.processes.iter().any(|q| of(&q.outputs, ice) > 0.0) {
+                probe_hydrogen += of(&p.inputs, hydrogen) * cycles_per_day;
+            }
+            // A process that makes hydrogen from water is counted through the hydrogen it must make.
+            if of(&p.outputs, hydrogen) == 0.0 {
+                demand += of(&p.inputs, water) * cycles_per_day;
+            }
+        }
+    }
+    let thirst = cat.need("water").unwrap();
+    let need = &cat.needs[thirst.index()];
+    let fill: f64 = cat.goods[water.index()].effects.iter().filter(|(n, _)| *n == thirst).map(|(_, f)| *f).sum();
+    let drinking = sc.agents as f64 * need.drain_per_day / fill;
+    demand += drinking + probe_hydrogen;
+    println!("supply {supply:.1} ice a day; demand {demand:.1} water a day (drinking {drinking:.1}, hydrogen for the probe {probe_hydrogen:.1})");
+    assert!(supply >= 1.2 * demand, "supply {supply:.1} < 1.2 x demand {demand:.1}");
 }
