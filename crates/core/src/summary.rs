@@ -25,6 +25,8 @@ fn action_slot(action: &Action) -> usize {
         Action::Move { .. } => 5,
         Action::Put { .. } => 6,
         Action::Take { .. } => 7,
+        Action::Operate { .. } => 8,
+        Action::Repair { .. } => 9,
     }
 }
 
@@ -63,7 +65,7 @@ impl Sink for Summary {
                 }
             }
             EventKind::Died { cause } => self.deaths.push((e.agent, e.at, *cause)),
-            EventKind::Entered { .. } => {}
+            EventKind::Entered { .. } | EventKind::Infra(_) => {}
         }
     }
 

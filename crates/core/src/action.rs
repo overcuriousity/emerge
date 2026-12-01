@@ -6,6 +6,7 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::data::Settings;
+use crate::infrastructure::Switch;
 use crate::station::Pos;
 use crate::units::{AgentId, GoodId, HOUR, Minutes, NO_ROOM, ObjectId, Qty, RecipeId, SourceId};
 use crate::world::{SimRng, World};
@@ -29,6 +30,10 @@ pub enum Action {
     Take { good: GoodId, from: Option<ObjectId> },
     /// Rest using an object, such as a bed.
     RestAt { object: ObjectId, minutes: u32 },
+    /// Switch an object, or a room's connection to the grid, on or off. Anyone standing there can.
+    Operate { switch: Switch, on: bool },
+    /// Restore some of an object's condition with the goods its type names.
+    Repair { object: ObjectId },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,7 +63,8 @@ pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
             .map(|good| Action::GatherFrom { object, good })
             .chain(goods().map(|good| Action::Put { good, into: Some(object) }))
             .chain(goods().map(|good| Action::Take { good, from: Some(object) }))
-            .chain(w.settings.rest_options_minutes.iter().map(|m| Action::RestAt { object, minutes: *m }));
+            .chain(w.settings.rest_options_minutes.iter().map(|m| Action::RestAt { object, minutes: *m }))
+            .chain(std::iter::once(Action::Repair { object }));
         out.extend(at_object.filter(|action| possible(w, a, action)));
     }
     let on_floor = goods().map(|good| Action::Put { good, into: None }).chain(goods().map(|good| Action::Take { good, from: None }));
@@ -68,15 +74,30 @@ pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
 }
 
 /// Where an action takes place: the tile to stand on. None for actions done on the spot.
-pub fn place_of(w: &World, _a: AgentId, action: &Action) -> Option<Pos> {
+pub fn place_of(w: &World, a: AgentId, action: &Action) -> Option<Pos> {
     let at = |o: ObjectId| w.objects.get(o.index()).map(|o| o.pos);
     match *action {
         Action::Move { to } => Some(to),
-        Action::GatherFrom { object, .. } | Action::RestAt { object, .. } => at(object),
+        Action::GatherFrom { object, .. } | Action::RestAt { object, .. } | Action::Repair { object } => at(object),
+        Action::Operate { switch: Switch::Object(object), .. } => at(object),
+        Action::Operate { switch: Switch::Room(room), .. } => room_switch(w, a, room),
         Action::Put { into: Some(object), .. } | Action::Take { from: Some(object), .. } => at(object),
         Action::Put { into: None, .. } | Action::Take { from: None, .. } => None,
         Action::Gather { .. } | Action::Craft { .. } | Action::Consume { .. } | Action::Rest { .. } | Action::Wait { .. } => None,
     }
+}
+
+/// Where a room's switch is: at any of its doors. The agent's own tile if it stands at one,
+/// otherwise the nearest door it can reach, or the room's first tile if it has no door.
+fn room_switch(w: &World, a: AgentId, room: crate::station::RoomId) -> Option<Pos> {
+    let r = w.station.rooms.get(room.index())?;
+    let here = w.agents[a.index()].pos;
+    if r.doors.contains(&here) {
+        return Some(here);
+    }
+    let table = w.station.distances(here);
+    let nearest = r.doors.iter().filter_map(|d| w.station.distance_in(&table, *d).map(|dist| (dist, *d))).min();
+    nearest.map(|(_, d)| d).or_else(|| r.doors.first().copied()).or_else(|| r.tiles.first().copied())
 }
 
 /// Minutes to walk a number of tiles: `ceil(tiles × walk_minutes_per_tile)`, at least 1 for any walk.
@@ -135,6 +156,14 @@ fn possible(w: &World, a: AgentId, action: &Action) -> bool {
         Action::RestAt { object, minutes } => {
             usable(object) && !w.object_type(object).need_effects.is_empty() && w.settings.rest_options_minutes.contains(&minutes) && has_free_place(w, object)
         }
+        Action::Operate { switch: Switch::Object(object), .. } => object.index() < w.objects.len(),
+        Action::Operate { switch: Switch::Room(room), .. } => room.index() < w.station.rooms.len(),
+        Action::Repair { object } => {
+            object.index() < w.objects.len() && w.has_access(a, object) && w.objects[object.index()].condition < 1.0 && {
+                let def = w.object_type(object);
+                !def.repair.is_empty() && def.repair.iter().all(|(g, q)| agent.holdings[g.index()] >= *q)
+            }
+        }
         Action::Gather { source } => w.visible_sources(a).any(|s| s.id == source) && w.settings.carry_capacity - w.carried_weight(a) > NO_ROOM,
         Action::Craft { recipe } => match w.catalogue.recipes.get(recipe.index()) {
             Some(def) => agent.known_recipes.contains(&recipe) && def.inputs.iter().all(|(g, q)| agent.holdings[g.index()] >= *q),
@@ -161,6 +190,8 @@ pub fn duration(w: &World, action: &Action) -> Minutes {
         Action::GatherFrom { .. } => w.settings.gather_minutes,
         Action::Put { .. } => w.settings.put_minutes,
         Action::Take { .. } => w.settings.take_minutes,
+        Action::Operate { .. } => w.settings.operate_minutes,
+        Action::Repair { .. } => w.settings.repair_minutes,
         // A walk is timed leg by leg by the run loop; a move to where one stands takes no time.
         Action::Move { .. } => 0,
     };
@@ -201,7 +232,22 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) -> Minutes {
             takes = Minutes(consume_minutes(amount, w.catalogue.goods[good.index()].minutes_per_unit, w.settings.consume_minutes));
         }
         Action::RestAt { object, .. } => w.objects[object.index()].users.push(a),
-        Action::Gather { .. } | Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } | Action::GatherFrom { .. } | Action::Put { .. } | Action::Take { .. } => {}
+        Action::Repair { object } => {
+            for (good, qty) in w.object_type(object).repair.clone() {
+                let held = &mut w.agents[a.index()].holdings[good.index()];
+                let removed = qty.min(*held);
+                *held = held.saturating_sub(removed);
+                w.ledger.add_outflow(good, removed);
+            }
+        }
+        Action::Gather { .. }
+        | Action::Rest { .. }
+        | Action::Wait { .. }
+        | Action::Move { .. }
+        | Action::GatherFrom { .. }
+        | Action::Put { .. }
+        | Action::Take { .. }
+        | Action::Operate { .. } => {}
     }
     takes
 }
@@ -340,6 +386,19 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             let h = &mut w.agents[a.index()].holdings[good.index()];
             *h = h.saturating_add(qty);
             Outcome::Got { good, qty }
+        }
+        Action::Operate { switch, on } => {
+            match switch {
+                Switch::Object(object) => w.objects[object.index()].on = on,
+                Switch::Room(room) => w.station.rooms[room.index()].powered = on,
+            }
+            Outcome::Done
+        }
+        Action::Repair { object } => {
+            let step = w.settings.repair_step;
+            let o = &mut w.objects[object.index()];
+            o.condition = (o.condition + step).min(1.0);
+            Outcome::Done
         }
         Action::RestAt { object, minutes } => {
             w.objects[object.index()].users.retain(|u| *u != a);

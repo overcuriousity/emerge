@@ -97,3 +97,10 @@ storage = 50.0
 key = "bed"
 users = 1
 need_effects = [{ need = "rest", fill = 0.25 }]
+
+[[object]]
+key = "panel"
+repair = [{ good = "parts", qty = 1.0 }]
+[[object.process]]
+minutes = 60
+power = -1.0

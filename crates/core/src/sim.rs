@@ -39,6 +39,9 @@ struct Course {
     waiting: Option<Action>,
 }
 
+/// The wake-ups of the infrastructure carry this in place of an agent.
+pub const INFRASTRUCTURE: AgentId = AgentId(u32::MAX);
+
 /// (wake time, seeded tie-breaker, agent), smallest first.
 type Wake = Reverse<(Minutes, u64, AgentId)>;
 
@@ -68,6 +71,10 @@ impl Simulation {
         for agent in &world.agents {
             queue.push(Reverse((Minutes(0), rng.random::<u64>(), agent.id)));
         }
+        // A world without objects has no infrastructure, and its history stays as in stage 1.
+        if !world.objects.is_empty() {
+            queue.push(Reverse((Minutes(0), rng.random::<u64>(), INFRASTRUCTURE)));
+        }
         Simulation { world, brains, courses, rng, queue }
     }
 
@@ -93,6 +100,14 @@ impl Simulation {
             }
             self.queue.pop();
             self.world.now = at;
+            if id == INFRASTRUCTURE {
+                for e in crate::infrastructure::tick(&mut self.world, at, &mut self.rng) {
+                    sink.event(&Event { at, agent: INFRASTRUCTURE, kind: EventKind::Infra(e) });
+                }
+                let wake = Minutes(at.0.saturating_add(self.world.settings.infrastructure_tick_minutes.max(1) as u64));
+                self.queue.push(Reverse((wake, self.rng.random::<u64>(), INFRASTRUCTURE)));
+                continue;
+            }
             let i = id.index();
 
             // What the agent arrived to do, if it just finished a walk.
@@ -299,7 +314,7 @@ impl Simulation {
                 return bad("an object does not match the catalogue or the station");
             }
         }
-        if sim.queue.iter().any(|Reverse((_, _, id))| id.index() >= n) {
+        if sim.queue.iter().any(|Reverse((_, _, id))| id.index() >= n && *id != INFRASTRUCTURE) {
             return bad("the wake-up queue names an agent that does not exist");
         }
         for brain in &sim.brains {

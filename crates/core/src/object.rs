@@ -75,6 +75,9 @@ pub struct Object {
     pub progress: u32,
     pub running: bool,
     pub users: Vec<AgentId>,
+    /// Why it stopped at the last tick, so that a stop is reported only when its reason changes.
+    #[serde(default)]
+    pub stopped: Option<crate::infrastructure::Stop>,
 }
 
 impl World {

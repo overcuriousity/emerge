@@ -22,6 +22,8 @@ fn minutes_of(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings)
         Action::GatherFrom { .. } => s.gather_minutes,
         Action::Put { .. } => s.put_minutes,
         Action::Take { .. } => s.take_minutes,
+        Action::Operate { .. } => s.operate_minutes,
+        Action::Repair { .. } => s.repair_minutes,
     };
     m as u64
 }
@@ -84,7 +86,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
         }
         Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => {}
         // Modelled with the station observation.
-        Action::GatherFrom { .. } | Action::Put { .. } | Action::Take { .. } | Action::RestAt { .. } => {}
+        Action::GatherFrom { .. } | Action::Put { .. } | Action::Take { .. } | Action::RestAt { .. } | Action::Operate { .. } | Action::Repair { .. } => {}
     }
 
     out.health = needs.health;

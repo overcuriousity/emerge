@@ -205,6 +205,7 @@ impl World {
                 progress: 0,
                 running: false,
                 users: Vec::new(),
+                stopped: None,
             });
         }
         let floor = vec![vec![Qty::ZERO; goods]; station.rooms.len()];

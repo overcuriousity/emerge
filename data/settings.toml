@@ -72,3 +72,9 @@ take_minutes = 1
 handle_units = 4.0
 # How many objects of each type an agent knows of: the nearest it may use.
 objects_per_type_seen = 2
+# Machines, the grid and the air advance together every this many minutes.
+infrastructure_tick_minutes = 10
+operate_minutes = 1
+repair_minutes = 60
+# Condition restored by one repair, 0 to 1.
+repair_step = 0.25

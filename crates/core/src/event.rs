@@ -13,6 +13,8 @@ pub enum EventKind {
     Died { cause: Option<NeedId> },
     /// The agent walked into a room.
     Entered { room: RoomId },
+    /// Something the infrastructure did, reported with the agent ID `u32::MAX`.
+    Infra(crate::infrastructure::InfraEvent),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
