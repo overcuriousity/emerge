@@ -235,19 +235,25 @@ fn take_from_storage_and_floor() {
 }
 
 #[test]
-fn others_cannot_use_an_owned_object() {
-    let w = calm();
-    let hydro = object_of(&w, "hydroponics");
-    let touches = |a: u32| {
-        candidates(&w, AgentId(a)).iter().any(|c| matches!(c, Action::GatherFrom { object, .. } | Action::Put { into: Some(object), .. } if *object == hydro))
-    };
-    assert!(touches(0));
-    assert!(!touches(1));
-    // The candidates are open, the floor ones included, and end with the wait.
+fn anyone_present_can_use_an_owned_object() {
+    // Spec section 5: the engine records ownership but does not protect it.
+    let mut w = calm();
+    let (hydro, shelf) = (object_of(&w, "hydroponics"), object_of(&w, "shelf"));
+    let (water, plants) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"));
+    w.objects[shelf.index()].owner = Some(AgentId(0));
+    assert!(!w.has_access(AgentId(1), hydro), "ownership is still recorded");
     let c = candidates(&w, AgentId(1));
-    assert!(c.contains(&Action::Put { good: good(&w.catalogue, "water"), into: None }));
+    assert!(c.contains(&Action::Put { good: water, into: Some(hydro) }), "{c:?}");
+    assert!(c.contains(&Action::Take { good: plants, from: Some(shelf) }));
+    assert!(w.visible_objects(AgentId(1)).contains(&hydro));
+    // The candidates are open, the floor ones included, and end with the wait.
+    assert!(c.contains(&Action::Put { good: water, into: None }));
     assert!(matches!(c.last(), Some(Action::Wait { .. })));
     assert!(c.iter().all(|a| is_legal(&w, AgentId(1), a)));
+    stand_at(&mut w, 1, shelf);
+    act(&mut w, 1, Action::Take { good: plants, from: Some(shelf) });
+    assert_eq!(w.agents[1].holdings[plants.index()], Qty::units(6));
+    assert_eq!(w.check_conservation(), Ok(()));
 }
 
 #[test]

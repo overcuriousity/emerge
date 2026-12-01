@@ -85,7 +85,8 @@ impl World {
         &self.catalogue.objects[self.objects[id.index()].kind.index()]
     }
 
-    /// Whether the agent may use the object: it has no owner, or the agent owns it.
+    /// Whether the object is the agent's to use: it has no owner, or the agent owns it. The engine
+    /// records this but does not enforce it (spec section 5): anyone present can use anything.
     pub fn has_access(&self, a: AgentId, id: ObjectId) -> bool {
         self.objects[id.index()].owner.is_none_or(|o| o == a)
     }

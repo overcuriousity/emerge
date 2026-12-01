@@ -297,7 +297,7 @@ impl World {
     }
 
     /// The objects an agent knows of, with the length of the path to each: per object type, the
-    /// `objects_per_type_seen` nearest it can reach and may use, by path length, ties by ID.
+    /// `objects_per_type_seen` nearest it can reach, whoever owns them, by path length, ties by ID.
     /// Listed by ID. Both what a brain is shown and what it is offered are drawn from this.
     pub fn visible_objects_with_distance(&self, a: AgentId) -> Vec<(ObjectId, u32)> {
         if self.objects.is_empty() {
@@ -307,7 +307,6 @@ impl World {
         let mut near: Vec<(u16, u32, ObjectId)> = self
             .objects
             .iter()
-            .filter(|o| self.has_access(a, o.id))
             .filter_map(|o| self.station.distance_in(&table, o.pos).map(|d| (o.kind.0, d, o.id)))
             .collect();
         near.sort();

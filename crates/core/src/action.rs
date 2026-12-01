@@ -187,7 +187,8 @@ fn possible(w: &World, a: AgentId, action: &Action) -> bool {
     let agent = &w.agents[a.index()];
     let free_to_carry = w.settings.carry_capacity - w.carried_weight(a) > NO_ROOM;
     let good_ok = |g: GoodId| g.index() < w.catalogue.goods.len();
-    let usable = |o: ObjectId| o.index() < w.objects.len() && w.has_access(a, o) && w.objects[o.index()].condition > 0.0;
+    // Ownership is recorded, not enforced (spec section 5): anyone present may use or take.
+    let usable = |o: ObjectId| o.index() < w.objects.len() && w.objects[o.index()].condition > 0.0;
     match *action {
         Action::GatherFrom { object, good } => good_ok(good) && usable(object) && w.objects[object.index()].outputs[good.index()] > Qty::ZERO && free_to_carry,
         Action::Put { good, into: Some(object) } => {
@@ -195,7 +196,7 @@ fn possible(w: &World, a: AgentId, action: &Action) -> bool {
         }
         Action::Put { good, into: None } => good_ok(good) && agent.room.is_some() && agent.holdings[good.index()] > Qty::ZERO,
         Action::Take { good, from: Some(object) } => {
-            good_ok(good) && object.index() < w.objects.len() && w.has_access(a, object) && w.objects[object.index()].stored[good.index()] > Qty::ZERO && free_to_carry
+            good_ok(good) && object.index() < w.objects.len() && w.objects[object.index()].stored[good.index()] > Qty::ZERO && free_to_carry
         }
         Action::Take { good, from: None } => good_ok(good) && agent.room.is_some_and(|r| w.floor[r.index()][good.index()] > Qty::ZERO) && free_to_carry,
         Action::RestAt { object, minutes } => {
@@ -206,7 +207,7 @@ fn possible(w: &World, a: AgentId, action: &Action) -> bool {
         Action::Operate { switch: Switch::Object(object), .. } => object.index() < w.objects.len(),
         Action::Operate { switch: Switch::Room(room), .. } => room.index() < w.station.rooms.len(),
         Action::Repair { object } => {
-            object.index() < w.objects.len() && w.has_access(a, object) && w.objects[object.index()].condition < 1.0 && {
+            object.index() < w.objects.len() && w.objects[object.index()].condition < 1.0 && {
                 let def = w.object_type(object);
                 !def.repair.is_empty() && def.repair.iter().all(|(g, q)| agent.holdings[g.index()] >= *q)
             }

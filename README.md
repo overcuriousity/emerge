@@ -155,7 +155,11 @@ A station with 40 living agents costs about 0.3 s per simulated day, so about 11
    Since unmet needs weigh by their emptiness squared, a day of rest looked ten times better per minute than one rest, and agents slept through thirst and through the air running out.
    Each step is now measured against idling for that step, both when searching and when a routine learns what it earned.
 3. With those fixed, agents feed the electrolyser every day, but it stood still because its hydrogen tank (40 units) was full; the tank now holds 400.
-   On seeds 1 and 2 nobody dies of the air any more; on seed 3, 21 of 40 still do.
+   On seeds 1 and 2 nobody died of the air any more; on seed 3, 21 of 40 still did.
+4. The engine locked owned objects, so agents without property could not use a farm or take from a private shelf.
+   The spec says the engine records ownership but does not protect it: owning a thing and being able to reach it are different.
+   Now anyone present can use or take from any object; ownership is kept for later stages to act on (noticing, scruples, retaliation, locks).
+   Since then nobody dies of the air on seeds 1 to 3.
 
 What kills them now is thirst, and rooms fouled by waste and bodies (reported as an unknown cause).
 Water is the next shortage: the drinking, the farms and now the air all draw on it, and the ice from the probe and the water from the recycler do not keep up.

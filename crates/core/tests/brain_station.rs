@@ -203,8 +203,10 @@ fn a_routine_is_rebound_when_its_object_is_gone() {
     let mut brain: ReadableBrain = (**brain).clone();
     let first = brain.routines[0].actions[0];
     let Action::GatherFrom { object: old, .. } = first else { panic!("{first:?}") };
-    // The tap it knew breaks down for good: it belongs to someone else now, so it drops out of view.
-    w.objects[old.index()].owner = Some(AgentId(3));
+    // The agent moves where another tap is nearer and knows of one tap only: the old one is out of view.
+    w.settings.objects_per_type_seen = 1;
+    w.agents[0].pos = at(5, 5);
+    w.agents[0].room = w.station.room_at(at(5, 5));
     let o = observe(&w, AgentId(0));
     let other = w.objects.iter().find(|x| x.kind == w.objects[old.index()].kind && x.id != old).unwrap().id;
     let rebound = rebind(&brain.routines[0].actions, &o, &brain.object_kinds);
