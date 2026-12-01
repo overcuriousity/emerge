@@ -1,0 +1,33 @@
+# Every tuning value of the simulation. All are starting guesses to be tuned by runs.
+
+# Weight of an unmet need by Maslow level 1..5. Lower levels weigh more.
+level_weights = [16.0, 8.0, 4.0, 2.0, 1.0]
+urgency_exponent = 2.0
+# Below this fill a need counts as urgent and breaks habits.
+urgent_fill = 0.25
+
+carry_capacity = 20.0
+gather_minutes = 30
+gather_base_yield = 2.0
+consume_minutes = 5
+rest_options_minutes = [60, 480]
+wait_minutes = 30
+
+skill_gain_per_use = 0.01
+skill_yield_bonus = 1.0
+fail_chance_base = 0.05
+fail_chance_min = 0.01
+health_recovery_per_day = 0.10
+
+max_observed_sources = 8
+
+iq_mean = 100.0
+iq_sd = 15.0
+# eq, risk_appetite, scruples: mean 0.5, clamped to 0..1
+trait_sd = 0.2
+
+aspiration_smoothing = 0.1
+experiment_base = 0.02
+experiment_urgency_gain = 0.3
+acceptability_prior = 0.1
+max_routines = 16

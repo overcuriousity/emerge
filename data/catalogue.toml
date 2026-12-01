@@ -1,0 +1,57 @@
+# Needs, goods and recipes. Adding a type means editing this file, not the code.
+
+[[need]]
+key = "water"
+level = 1
+kind = "drain"
+drain_per_day = 1.0
+health_loss_per_day_when_empty = 0.5
+
+[[need]]
+key = "food"
+level = 1
+kind = "drain"
+drain_per_day = 0.5
+health_loss_per_day_when_empty = 0.1
+
+[[need]]
+key = "rest"
+level = 1
+kind = "drain"
+drain_per_day = 1.0
+health_loss_per_day_when_empty = 0.05
+rest_fill_per_hour = 0.125
+
+[[need]]
+key = "reserves"
+level = 2
+kind = "reserve"
+target_days = 3.0
+
+[[need]]
+key = "comfort"
+level = 4
+kind = "drain"
+drain_per_day = 0.5
+health_loss_per_day_when_empty = 0.0
+
+[[good]]
+key = "water"
+weight = 1.0
+effects = [{ need = "water", fill = 0.25 }]
+
+[[good]]
+key = "plants"
+weight = 1.0
+effects = [{ need = "food", fill = 0.2 }]
+
+[[good]]
+key = "meal"
+weight = 1.0
+effects = [{ need = "food", fill = 0.4 }, { need = "comfort", fill = 0.3 }]
+
+[[recipe]]
+key = "cook"
+minutes = 30
+inputs = [{ good = "plants", qty = 1.0 }, { good = "water", qty = 0.5 }]
+outputs = [{ good = "meal", qty = 1.0 }]
