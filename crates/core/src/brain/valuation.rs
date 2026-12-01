@@ -143,8 +143,13 @@ pub fn potential_tiers(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: 
 /// during which the recipes it knows and the objects it sees stay the same.
 #[derive(Default)]
 pub struct RouteMemo {
-    known: std::collections::BTreeMap<(u64, Vec<u64>), std::rc::Rc<Vec<Option<Route>>>>,
+    known: std::collections::BTreeMap<RouteKey, Routes>,
 }
+
+/// Which goods are in hand (one bit per good) and the need levels, bit for bit.
+type RouteKey = (u64, Vec<u64>);
+/// The best route per good, shared between the memo and its users.
+type Routes = std::rc::Rc<Vec<Option<Route>>>;
 
 /// As [`potential_tiers`], looking routes up in `memo` first.
 pub fn potential_tiers_with(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> (Vec<f64>, Vec<(u32, Vec<f64>)>) {
