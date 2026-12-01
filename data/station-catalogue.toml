@@ -1,0 +1,331 @@
+# The station: needs, goods, recipes and object types for scenarios/station.toml.
+# The stage 1 harness uses data/catalogue.toml; this file adds air, relief, the machines and furniture.
+#
+# felt_below: a need is not felt above this fill (thirst and hunger have a set point).
+# stress_damping: how far adrenalin mutes the need, 0 not at all to 1 completely.
+# minutes_per_unit: how long one unit of a good takes to eat or drink.
+
+# What a body leaves where an agent dies, besides what it carried.
+body = [{ good = "corpse", qty = 1.0 }]
+
+[[need]]
+key = "water"
+felt_below = 0.85
+stress_damping = 0.3
+level = 1
+kind = "drain"
+drain_per_day = 1.0
+health_loss_per_day_when_empty = 0.5
+
+[[need]]
+key = "food"
+felt_below = 0.8
+stress_damping = 0.8
+level = 1
+kind = "drain"
+drain_per_day = 0.5
+health_loss_per_day_when_empty = 0.1
+# Walking makes one hungry faster.
+walk_drain_factor = 1.5
+
+[[need]]
+key = "rest"
+felt_below = 0.8
+stress_damping = 0.8
+level = 1
+kind = "drain"
+drain_per_day = 1.0
+health_loss_per_day_when_empty = 0.05
+# Low on the floor, so that a bed matters.
+rest_fill_per_hour = 0.06
+
+[[need]]
+key = "reserves"
+stress_damping = 0.5
+level = 2
+kind = "reserve"
+target_days = 3.0
+
+[[need]]
+key = "comfort"
+stress_damping = 1.0
+level = 4
+kind = "drain"
+drain_per_day = 0.5
+health_loss_per_day_when_empty = 0.0
+# Waste and bodies on the floor drag it down.
+fouled = true
+
+# Breathing: the same for everyone, from the station air.
+[[need]]
+key = "air"
+level = 1
+kind = "ambient"
+good = "oxygen"
+per_agent_per_day = 0.2
+health_loss_per_day_when_empty = 20.0
+
+# Builds up as one drinks and eats; relieved at a toilet, or on the floor.
+[[need]]
+key = "relief"
+level = 1
+kind = "pressure"
+produces = "waste"
+per_fill = 1.5
+fed_by = ["water", "food"]
+pressure_per_fill = 0.5
+felt_below = 0.5
+stress_damping = 0.9
+health_loss_per_day_when_empty = 0.02
+
+[[good]]
+key = "water"
+minutes_per_unit = 4.0
+weight = 1.0
+effects = [{ need = "water", fill = 1.0 }]
+
+[[good]]
+key = "plants"
+minutes_per_unit = 15.0
+weight = 1.0
+spoils_into = "waste"
+spoil_per_day = 0.1
+effects = [{ need = "food", fill = 0.2 }]
+
+[[good]]
+key = "meal"
+minutes_per_unit = 30.0
+weight = 1.0
+spoils_into = "waste"
+spoil_per_day = 0.3
+effects = [{ need = "food", fill = 0.4 }, { need = "comfort", fill = 0.3 }]
+
+[[good]]
+key = "paste"
+minutes_per_unit = 10.0
+weight = 1.0
+effects = [{ need = "food", fill = 0.5 }]
+
+[[good]]
+key = "meat"
+minutes_per_unit = 30.0
+weight = 1.0
+spoils_into = "waste"
+spoil_per_day = 0.2
+effects = [{ need = "food", fill = 0.5 }, { need = "comfort", fill = 0.4 }]
+
+[[good]]
+key = "corpse"
+weight = 10.0
+fouls = 5.0
+spoils_into = "waste"
+spoil_per_day = 0.1
+
+[[good]]
+key = "waste"
+weight = 1.0
+fouls = 0.5
+
+[[good]]
+key = "ice"
+weight = 1.0
+
+[[good]]
+key = "ore"
+weight = 1.0
+
+[[good]]
+key = "rare_earth"
+weight = 1.0
+
+[[good]]
+key = "hydrogen"
+weight = 1.0
+
+[[good]]
+key = "oxygen"
+weight = 1.0
+
+[[good]]
+key = "nutrients"
+weight = 1.0
+
+[[good]]
+key = "parts"
+weight = 1.0
+
+[[good]]
+key = "electronic_parts"
+weight = 1.0
+
+[[recipe]]
+key = "cook"
+minutes = 30
+inputs = [{ good = "plants", qty = 1.0 }, { good = "water", qty = 0.5 }]
+outputs = [{ good = "meal", qty = 1.0 }]
+
+[[recipe]]
+key = "melt"
+minutes = 5
+inputs = [{ good = "ice", qty = 1.0 }]
+outputs = [{ good = "water", qty = 1.0 }]
+
+[[recipe]]
+key = "make_parts"
+minutes = 60
+at = "workbench"
+power = 0.3
+inputs = [{ good = "ore", qty = 2.0 }]
+outputs = [{ good = "parts", qty = 1.0 }]
+
+[[recipe]]
+key = "make_electronic_parts"
+minutes = 120
+at = "fabricator"
+power = 0.6
+inputs = [{ good = "parts", qty = 2.0 }, { good = "rare_earth", qty = 1.0 }]
+outputs = [{ good = "electronic_parts", qty = 1.0 }]
+
+# Machines run by themselves while switched on, given inputs and power. Power above 0 is drawn,
+# below 0 supplied. A process may vent outputs into the station air or draw inputs from it.
+
+[[object]]
+key = "solar_panel"
+wear_per_day = 0.0002
+repair = [{ good = "parts", qty = 1.0 }]
+[[object.process]]
+minutes = 60
+power = -2.0
+
+[[object]]
+key = "electrolyser"
+input_cap = 40.0
+# A large hydrogen tank: when it is full the electrolyser stops, and with it the air.
+output_cap = 400.0
+wear_per_day = 0.0005
+repair = [{ good = "parts", qty = 1.0 }]
+vents_to_air = ["oxygen"]
+[[object.process]]
+minutes = 30
+power = 1.0
+inputs = [{ good = "water", qty = 1.0 }]
+outputs = [{ good = "hydrogen", qty = 1.0 }, { good = "oxygen", qty = 0.5 }]
+
+[[object]]
+key = "generator"
+input_cap = 40.0
+output_cap = 40.0
+wear_per_day = 0.0005
+repair = [{ good = "parts", qty = 1.0 }]
+draws_from_air = ["oxygen"]
+[[object.process]]
+minutes = 30
+power = -0.7
+inputs = [{ good = "hydrogen", qty = 1.0 }, { good = "oxygen", qty = 0.5 }]
+outputs = [{ good = "water", qty = 1.0 }]
+
+[[object]]
+key = "hydroponics"
+input_cap = 20.0
+output_cap = 30.0
+wear_per_day = 0.0005
+repair = [{ good = "parts", qty = 1.0 }]
+vents_to_air = ["oxygen"]
+[[object.process]]
+minutes = 240
+power = 0.5
+inputs = [{ good = "water", qty = 1.0 }, { good = "nutrients", qty = 0.5 }]
+outputs = [{ good = "plants", qty = 4.0 }, { good = "oxygen", qty = 0.5 }]
+
+[[object]]
+key = "stem_cell_farm"
+input_cap = 20.0
+output_cap = 20.0
+wear_per_day = 0.0005
+repair = [{ good = "parts", qty = 1.0 }]
+[[object.process]]
+minutes = 480
+power = 0.8
+inputs = [{ good = "water", qty = 2.0 }, { good = "nutrients", qty = 1.0 }]
+outputs = [{ good = "meat", qty = 1.0 }]
+
+[[object]]
+key = "paste_dispenser"
+users = 1
+input_cap = 700.0
+output_cap = 20.0
+wear_per_day = 0.0005
+repair = [{ good = "parts", qty = 1.0 }]
+[[object.process]]
+minutes = 5
+power = 0.1
+inputs = [{ good = "waste", qty = 1.0 }]
+outputs = [{ good = "paste", qty = 1.0 }]
+
+[[object]]
+key = "recycler"
+input_cap = 60.0
+output_cap = 40.0
+wear_per_day = 0.0005
+repair = [{ good = "parts", qty = 1.0 }]
+[[object.process]]
+minutes = 20
+power = 0.3
+inputs = [{ good = "waste", qty = 1.0 }]
+outputs = [{ good = "water", qty = 0.6 }, { good = "nutrients", qty = 0.4 }]
+
+# One trip per process, in turn: ice, then ore, then rare earth.
+[[object]]
+key = "mining_probe"
+input_cap = 20.0
+output_cap = 120.0
+wear_per_day = 0.0005
+repair = [{ good = "parts", qty = 2.0 }]
+[[object.process]]
+minutes = 240
+inputs = [{ good = "hydrogen", qty = 2.0 }]
+outputs = [{ good = "ice", qty = 40.0 }]
+damage_chance = 0.05
+damage = 0.1
+[[object.process]]
+minutes = 240
+inputs = [{ good = "hydrogen", qty = 2.0 }]
+outputs = [{ good = "ore", qty = 6.0 }]
+damage_chance = 0.05
+damage = 0.1
+[[object.process]]
+minutes = 240
+inputs = [{ good = "hydrogen", qty = 2.0 }]
+outputs = [{ good = "rare_earth", qty = 1.0 }]
+damage_chance = 0.05
+damage = 0.1
+
+[[object]]
+key = "workbench"
+wear_per_day = 0.0005
+repair = [{ good = "parts", qty = 1.0 }]
+
+[[object]]
+key = "fabricator"
+wear_per_day = 0.0005
+repair = [{ good = "parts", qty = 1.0 }]
+
+[[object]]
+key = "bed"
+users = 1
+need_effects = [{ need = "rest", fill = 0.2 }, { need = "comfort", fill = 0.02 }]
+
+[[object]]
+key = "seat"
+users = 1
+need_effects = [{ need = "comfort", fill = 0.1 }]
+
+[[object]]
+key = "toilet"
+users = 1
+accepts = ["waste"]
+output_cap = 20.0
+
+[[object]]
+key = "shelf"
+storage = 200.0

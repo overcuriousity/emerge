@@ -64,3 +64,5 @@ id!(SourceId, u32);
 id!(GoodId, u16);
 id!(NeedId, u16);
 id!(RecipeId, u16);
+id!(ObjectId, u32);
+id!(ObjectTypeId, u16);

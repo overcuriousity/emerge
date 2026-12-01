@@ -8,9 +8,9 @@ use crate::action::Action;
 use crate::brain::valuation::Beliefs;
 use crate::brain::{Brain, Choice, Observation};
 use crate::brain::model::{forecast, options};
-use crate::brain::valuation::{distress, presses, standing};
-use crate::data::{Catalogue, Settings};
-use crate::units::NeedId;
+use crate::brain::valuation::{distress, potential, presses, standing_units};
+use crate::data::{Catalogue, RoutineDef, Settings, StepDef};
+use crate::units::{NeedId, ObjectId, ObjectTypeId};
 use crate::world::SimRng;
 
 /// How many steps ahead an agent of this IQ looks.
@@ -36,19 +36,47 @@ pub struct Scored {
     pub rate: f64,
 }
 
-/// The gain per minute of ending up in `end` rather than having done nothing since `start`.
-pub fn rate_between(start: &Observation, end: &Observation, cat: &Catalogue, s: &Settings) -> f64 {
-    let minutes = end.now.0.saturating_sub(start.now.0);
+/// How well off the agent judges itself in a state: needs, and part of what its goods could become.
+fn standing_of(o: &Observation, cat: &Catalogue, s: &Settings) -> f64 {
+    standing_units(&o.needs, &potential(&o.holdings, o, cat, s), o.stress, cat, s)
+}
+
+/// What one step gained: how much better off `next` is than having done nothing for the same time
+/// since `prev` (needs drained, and whatever else time does: the air breathed, food spoiled, a
+/// fouled room), so that only the step's own effect counts. `next_standing` is `standing_of(next)`.
+fn step_gain(prev: &Observation, next: &Observation, next_standing: f64, cat: &Catalogue, s: &Settings) -> f64 {
+    let minutes = next.now.0.saturating_sub(prev.now.0);
+    if minutes == 0 {
+        return next_standing - standing_of(prev, cat, s);
+    }
+    let idle = forecast(prev, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s);
+    next_standing - standing_of(&idle, cat, s)
+}
+
+/// The gain per minute along a sequence of states, one per step and the last after it: each step
+/// is measured against idling for that step's own length, and the gains are summed. Measuring a
+/// whole long plan against idling for its whole length would favour long plans, since needs weigh
+/// by their emptiness squared and a long idle empties them far.
+pub fn rate_along(states: &[Observation], cat: &Catalogue, s: &Settings) -> f64 {
+    let (Some(first), Some(last)) = (states.first(), states.last()) else { return 0.0 };
+    let minutes = last.now.0.saturating_sub(first.now.0);
     if minutes == 0 {
         return 0.0;
     }
-    let idle = forecast(start, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s);
-    (standing(&end.needs, &end.holdings, end.stress, cat, s) - standing(&idle.needs, &idle.holdings, idle.stress, cat, s)) / minutes as f64
+    let gain: f64 = states.windows(2).map(|w| step_gain(&w[0], &w[1], standing_of(&w[1], cat, s), cat, s)).sum();
+    gain / minutes as f64
+}
+
+/// The gain per minute of ending up in `end` rather than having done nothing since `start`.
+pub fn rate_between(start: &Observation, end: &Observation, cat: &Catalogue, s: &Settings) -> f64 {
+    rate_along(&[start.clone(), end.clone()], cat, s)
 }
 
 struct Node {
     actions: Vec<Action>,
     state: Observation,
+    /// What the steps so far gained, summed, before the agent's error is applied.
+    gain: f64,
     rate: f64,
     found: usize,
 }
@@ -65,14 +93,16 @@ pub fn search(obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Set
     let noise = Normal::new(0.0, sd).unwrap_or_else(|_| Normal::new(0.0, 0.0).expect("zero deviation is valid"));
 
     let mut found = 0;
-    let mut extend = |from: &[Action], state: &Observation, steps: &[Action], rng: &mut SimRng| -> Vec<Node> {
+    let mut extend = |from: &[Action], state: &Observation, gain_so_far: f64, steps: &[Action], rng: &mut SimRng| -> Vec<Node> {
         let mut out = Vec::new();
         for step in steps.iter().filter(|a| !matches!(a, Action::Wait { .. })) {
             let next = forecast(state, step, cat, s);
-            let rate = rate_between(obs, &next, cat, s) * (1.0 + noise.sample(rng));
+            let gain = gain_so_far + step_gain(state, &next, standing_of(&next, cat, s), cat, s);
+            let minutes = next.now.0.saturating_sub(obs.now.0);
+            let rate = if minutes == 0 { 0.0 } else { gain / minutes as f64 } * (1.0 + noise.sample(rng));
             let mut actions = from.to_vec();
             actions.push(*step);
-            out.push(Node { actions, state: next, rate, found });
+            out.push(Node { actions, state: next, gain, rate, found });
             found += 1;
         }
         out
@@ -80,14 +110,14 @@ pub fn search(obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Set
     let best_first = |a: &Node, b: &Node| b.rate.total_cmp(&a.rate).then(a.actions.len().cmp(&b.actions.len())).then(a.found.cmp(&b.found));
 
     let mut kept: Vec<Node> = Vec::new();
-    let mut frontier = extend(&[], obs, candidates, rng);
+    let mut frontier = extend(&[], obs, 0.0, candidates, rng);
     for level in 0..depth {
         frontier.sort_by(best_first);
         frontier.truncate(width);
         let mut next = Vec::new();
         if level + 1 < depth {
             for node in &frontier {
-                next.extend(extend(&node.actions, &node.state, &options(&node.state, cat, s), rng));
+                next.extend(extend(&node.actions, &node.state, node.gain, &options(&node.state, cat, s), rng));
             }
         }
         kept.append(&mut frontier);
@@ -247,13 +277,26 @@ pub struct ReadableBrain {
     /// The routine used last, as an index into `routines`.
     pub last: Option<usize>,
     pub made: DecisionCounts,
+    /// The kind of every object it has seen, by ID, so that a routine can be moved to another
+    /// object of the same kind when the one it names is out of sight.
+    #[serde(default)]
+    pub object_kinds: Vec<(ObjectId, ObjectTypeId)>,
     catalogue: Catalogue,
     settings: Settings,
 }
 
 impl ReadableBrain {
     pub fn new(cat: &Catalogue, s: &Settings) -> ReadableBrain {
-        ReadableBrain { routines: Vec::new(), aspiration: 0.0, beliefs: Beliefs::new(cat, s), last: None, made: DecisionCounts::default(), catalogue: cat.clone(), settings: s.clone() }
+        ReadableBrain {
+            routines: Vec::new(),
+            aspiration: 0.0,
+            beliefs: Beliefs::new(cat, s),
+            last: None,
+            made: DecisionCounts::default(),
+            object_kinds: Vec::new(),
+            catalogue: cat.clone(),
+            settings: s.clone(),
+        }
     }
 
     /// Whether this brain was built for the given catalogue and settings.
@@ -279,6 +322,46 @@ impl ReadableBrain {
             open = options(&state, cat, s);
         }
         if actions.is_empty() { None } else { Some(actions) }
+    }
+
+    /// A plan has run its course at this rate; remember it as a routine if it was carried out.
+    pub fn learn(&mut self, rate: f64, done: &[Action], completed: bool) {
+        if completed {
+            let index = match self.routines.iter().position(|r| r.actions == done) {
+                Some(i) => i,
+                None => {
+                    self.routines.push(Routine { actions: done.to_vec(), mean_rate: 0.0, runs: 0 });
+                    self.routines.len() - 1
+                }
+            };
+            self.record(index, rate);
+            self.last = Some(index);
+            self.forget_beyond_limit();
+        } else if let Some(i) = self.last.filter(|i| self.routines.get(*i).is_some_and(|r| r.actions.starts_with(done))) {
+            // A habit that keeps being cut short sinks until it is dropped.
+            self.record(i, rate);
+        }
+        self.aspiration += self.settings.aspiration_smoothing * (rate - self.aspiration);
+    }
+
+    /// Remembers the kind of every object in view.
+    pub fn learn_objects(&mut self, obs: &Observation) {
+        for v in &obs.objects {
+            if let Err(at) = self.object_kinds.binary_search_by_key(&v.id, |(id, _)| *id) {
+                self.object_kinds.insert(at, (v.id, v.kind));
+            }
+        }
+    }
+
+    /// Adds routines the scenario gives the agent, bound to the objects nearest to it now.
+    /// A routine with a step that cannot be bound is skipped.
+    pub fn seed(&mut self, routines: &[RoutineDef], obs: &Observation) {
+        self.learn_objects(obs);
+        for def in routines {
+            if let Some(actions) = bind_routine(def, obs, &self.settings) {
+                self.routines.push(Routine { actions, mean_rate: def.prior_rate, runs: 1 });
+            }
+        }
     }
 
     /// Per need, whether it presses now.
@@ -316,6 +399,11 @@ impl ReadableBrain {
 
 impl Brain for ReadableBrain {
     fn decide(&mut self, obs: &Observation, candidates: &[Action], rng: &mut SimRng) -> Choice {
+        // A routine naming an object out of sight is moved to the nearest one of its kind in view.
+        self.learn_objects(obs);
+        for r in &mut self.routines {
+            r.actions = rebind(&r.actions, obs, &self.object_kinds);
+        }
         let s = &self.settings;
 
         // Necessity drives invention: the worse off, the likelier to try something untried.
@@ -367,22 +455,13 @@ impl Brain for ReadableBrain {
 
     fn feedback(&mut self, before: &Observation, after: &Observation, done: &[Action], completed: bool) {
         let rate = rate_between(before, after, &self.catalogue, &self.settings);
-        if completed {
-            let index = match self.routines.iter().position(|r| r.actions == done) {
-                Some(i) => i,
-                None => {
-                    self.routines.push(Routine { actions: done.to_vec(), mean_rate: 0.0, runs: 0 });
-                    self.routines.len() - 1
-                }
-            };
-            self.record(index, rate);
-            self.last = Some(index);
-            self.forget_beyond_limit();
-        } else if let Some(i) = self.last.filter(|i| self.routines.get(*i).is_some_and(|r| r.actions.starts_with(done))) {
-            // A habit that keeps being cut short sinks until it is dropped.
-            self.record(i, rate);
-        }
-        self.aspiration += self.settings.aspiration_smoothing * (rate - self.aspiration);
+        self.learn(rate, done, completed);
+    }
+
+    /// Learns from the states before each step and after the last, each step measured on its own.
+    fn feedback_steps(&mut self, states: &[Observation], done: &[Action], completed: bool) {
+        let rate = rate_along(states, &self.catalogue, &self.settings);
+        self.learn(rate, done, completed);
     }
 
     /// A plan is dropped when a need starts to press that did not when the plan was made.
@@ -393,6 +472,60 @@ impl Brain for ReadableBrain {
     }
 }
 
+fn nearest_of(obs: &Observation, kind: ObjectTypeId) -> Option<ObjectId> {
+    obs.objects.iter().filter(|v| v.kind == kind).min_by_key(|v| (v.tiles, v.id)).map(|v| v.id)
+}
+
+/// Binds a routine from the scenario to objects: each step goes to the nearest object of its kind
+/// in view. None if some step cannot be bound.
+pub fn bind_routine(def: &RoutineDef, obs: &Observation, s: &Settings) -> Option<Vec<Action>> {
+    let near = |kind: Option<ObjectTypeId>| -> Option<Option<ObjectId>> {
+        match kind {
+            None => Some(None),
+            Some(k) => nearest_of(obs, k).map(Some),
+        }
+    };
+    def.steps
+        .iter()
+        .map(|step| {
+            Some(match *step {
+                StepDef::GatherFrom { kind, good } => Action::GatherFrom { object: nearest_of(obs, kind)?, good },
+                StepDef::Consume { good } => Action::Consume { good },
+                StepDef::Put { good, into } => Action::Put { good, into: near(into)? },
+                StepDef::Take { good, from } => Action::Take { good, from: near(from)? },
+                StepDef::RestAt { kind, minutes } if s.rest_options_minutes.contains(&minutes) => Action::RestAt { object: nearest_of(obs, kind)?, minutes },
+                StepDef::Rest { minutes } if s.rest_options_minutes.contains(&minutes) => Action::Rest { minutes },
+                StepDef::RestAt { .. } | StepDef::Rest { .. } => return None,
+                StepDef::Craft { recipe } => Action::Craft { recipe },
+                StepDef::Relieve { at } => Action::Relieve { at: near(at)? },
+            })
+        })
+        .collect()
+}
+
+/// The routine with every object out of sight replaced by the nearest object of the same kind in
+/// view. An object whose kind is unknown, or with none of its kind in view, is left as it is.
+pub fn rebind(actions: &[Action], obs: &Observation, kinds: &[(ObjectId, ObjectTypeId)]) -> Vec<Action> {
+    let swap = |o: ObjectId| -> ObjectId {
+        if obs.objects.iter().any(|v| v.id == o) {
+            return o;
+        }
+        kinds.binary_search_by_key(&o, |(id, _)| *id).ok().and_then(|i| nearest_of(obs, kinds[i].1)).unwrap_or(o)
+    };
+    actions
+        .iter()
+        .map(|a| match *a {
+            Action::GatherFrom { object, good } => Action::GatherFrom { object: swap(object), good },
+            Action::Put { good, into: Some(o) } => Action::Put { good, into: Some(swap(o)) },
+            Action::Take { good, from: Some(o) } => Action::Take { good, from: Some(swap(o)) },
+            Action::RestAt { object, minutes } => Action::RestAt { object: swap(object), minutes },
+            Action::Repair { object } => Action::Repair { object: swap(object) },
+            Action::Relieve { at: Some(o) } => Action::Relieve { at: Some(swap(o)) },
+            other => other,
+        })
+        .collect()
+}
+
 /// What the agent expects the sequence to gain per minute if started now, or nothing if,
 /// as far as it can foresee, some step cannot be done.
 pub fn expected_rate(actions: &[Action], obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings) -> Option<f64> {
@@ -400,14 +533,16 @@ pub fn expected_rate(actions: &[Action], obs: &Observation, candidates: &[Action
     if !candidates.contains(first) {
         return None;
     }
-    let mut state = forecast(obs, first, cat, s);
+    let mut states = vec![obs.clone(), forecast(obs, first, cat, s)];
     for step in rest {
-        if !options(&state, cat, s).contains(step) {
+        let state = states.last().expect("never empty");
+        if !options(state, cat, s).contains(step) {
             return None;
         }
-        state = forecast(&state, step, cat, s);
+        let next = forecast(state, step, cat, s);
+        states.push(next);
     }
-    Some(rate_between(obs, &state, cat, s))
+    Some(rate_along(&states, cat, s))
 }
 
 #[cfg(test)]

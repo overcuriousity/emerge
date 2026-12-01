@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use colony_core::{
-    ACTION_NAMES, AnyBrain, BrainKind, DAY, DecisionRecord, Event, Minutes, Simulation, Sink, Summary, event_json, mean_dissatisfaction,
-    parse_catalogue, parse_scenario, parse_settings,
+    ACTION_NAMES, AgentId, Catalogue, ObjectTypeId, Scenario, life_history, map_legend, station_map, AnyBrain, BrainKind, DAY, DecisionRecord, Event, Minutes, Simulation, Sink, Summary, event_json, mean_dissatisfaction,
+    parse_catalogue, parse_scenario, parse_settings, scenario_catalogue,
 };
 
 #[derive(Parser)]
@@ -23,6 +23,36 @@ struct Cli {
 enum Command {
     /// Run the simulation and print a summary.
     Run(RunArgs),
+    /// Print one agent's life history from an event file.
+    Story(StoryArgs),
+    /// Print the station map of a saved run.
+    Map(MapArgs),
+}
+
+#[derive(clap::Args)]
+struct StoryArgs {
+    /// An event file written by `colony run --events`.
+    #[arg(long)]
+    events: PathBuf,
+    #[arg(long)]
+    agent: u32,
+    #[arg(long, default_value_t = 0)]
+    from_day: u64,
+    #[arg(long)]
+    to_day: Option<u64>,
+    /// The scenario the run started from, so that objects can be named.
+    #[arg(long, default_value = "scenarios/station.toml")]
+    scenario: PathBuf,
+    /// The catalogue; by default the one the scenario names, else data/catalogue.toml.
+    #[arg(long)]
+    catalogue: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+struct MapArgs {
+    /// A state saved by `colony run --save`.
+    #[arg(long)]
+    resume: PathBuf,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -35,8 +65,9 @@ enum BrainArg {
 struct RunArgs {
     #[arg(long, default_value = "data/settings.toml")]
     settings: PathBuf,
-    #[arg(long, default_value = "data/catalogue.toml")]
-    catalogue: PathBuf,
+    /// The catalogue to load; by default the one the scenario names, else data/catalogue.toml.
+    #[arg(long)]
+    catalogue: Option<PathBuf>,
     #[arg(long, default_value = "scenarios/harness.toml")]
     scenario: PathBuf,
     #[arg(long, default_value_t = 1)]
@@ -58,6 +89,9 @@ struct RunArgs {
     /// Continue from a saved state instead of starting fresh. The data files and seed are then ignored.
     #[arg(long)]
     resume: Option<PathBuf>,
+    /// Print the station map every this many days during the run.
+    #[arg(long)]
+    map_every: Option<u64>,
 }
 
 /// Keeps the running summary and writes the optional line files.
@@ -111,13 +145,52 @@ fn build(args: &RunArgs) -> Result<Simulation, String> {
         return Simulation::load(&bytes).map_err(|e| format!("{} is not a saved run: {e}", path.display()));
     }
     let settings = parse_settings(&read(&args.settings)?).map_err(|e| format!("{} ({})", e, args.settings.display()))?;
-    let catalogue = parse_catalogue(&read(&args.catalogue)?).map_err(|e| format!("{} ({})", e, args.catalogue.display()))?;
-    let scenario = parse_scenario(&read(&args.scenario)?, &catalogue).map_err(|e| format!("{} ({})", e, args.scenario.display()))?;
+    let (catalogue, scenario) = load_scenario(&args.scenario, &args.catalogue)?;
     let brain = match args.brain {
         BrainArg::Readable => BrainKind::Readable,
         BrainArg::Random => BrainKind::Random,
     };
     Ok(Simulation::new(settings, catalogue, &scenario, args.seed, brain))
+}
+
+/// Reads a scenario and the catalogue it needs: the one given, else the one it names, else the default.
+fn load_scenario(path: &Path, catalogue: &Option<PathBuf>) -> Result<(Catalogue, Scenario), String> {
+    let text = read(path)?;
+    let catalogue_path = catalogue.clone().or_else(|| scenario_catalogue(&text).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("data/catalogue.toml"));
+    let cat = parse_catalogue(&read(&catalogue_path)?).map_err(|e| format!("{} ({})", e, catalogue_path.display()))?;
+    let scenario = parse_scenario(&text, &cat).map_err(|e| format!("{} ({})", e, path.display()))?;
+    Ok((cat, scenario))
+}
+
+fn print_map(sim: &Simulation) {
+    println!("day {}", sim.world.now.0 / DAY);
+    print!("{}", station_map(sim, sim.world.now));
+    for line in map_legend(&sim.world.catalogue) {
+        println!("{line}");
+    }
+    println!("@  one agent, 2-9  several on one tile, #  wall, .  floor, D  door");
+}
+
+fn story(args: &StoryArgs) -> Result<(), String> {
+    let (cat, scenario) = load_scenario(&args.scenario, &args.catalogue)?;
+    let kinds: Vec<ObjectTypeId> = scenario.objects.iter().map(|o| o.kind).collect();
+    let text = read(&args.events)?;
+    let mut events = Vec::new();
+    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        events.push(serde_json::from_str::<Event>(line).map_err(|e| format!("{} line {}: {e}", args.events.display(), n + 1))?);
+    }
+    let to = args.to_day.map_or(Minutes(u64::MAX), |d| Minutes(d.saturating_add(1).saturating_mul(DAY)));
+    for line in life_history(&events, AgentId(args.agent), &cat, &kinds, Minutes(args.from_day.saturating_mul(DAY)), to) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn map(args: &MapArgs) -> Result<(), String> {
+    let bytes = fs::read(&args.resume).map_err(|e| format!("cannot read {}: {e}", args.resume.display()))?;
+    let sim = Simulation::load(&bytes).map_err(|e| format!("{} is not a saved run: {e}", args.resume.display()))?;
+    print_map(&sim);
+    Ok(())
 }
 
 fn run(args: &RunArgs) -> Result<(), String> {
@@ -127,7 +200,17 @@ fn run(args: &RunArgs) -> Result<(), String> {
     let from = sim.world.now;
     let until = Minutes(from.0.saturating_add(args.days.saturating_mul(DAY)));
     let clock = Instant::now();
-    sim.run_until(until, &mut out);
+    match args.map_every.filter(|d| *d > 0) {
+        Some(every) => {
+            let mut at = from;
+            while at < until {
+                at = Minutes(at.0.saturating_add(every.saturating_mul(DAY)).min(until.0));
+                sim.run_until(at, &mut out);
+                print_map(&sim);
+            }
+        }
+        None => sim.run_until(until, &mut out),
+    }
     let seconds = clock.elapsed().as_secs_f64();
 
     let flushed = [out.events.as_mut().map(|f| f.flush()), out.decisions.as_mut().map(|f| f.flush())];
@@ -198,8 +281,12 @@ fn print_summary(sim: &Simulation, sum: &Summary, args: &RunArgs, from: Minutes,
 }
 
 fn main() -> ExitCode {
-    let Command::Run(args) = Cli::parse().command;
-    match run(&args) {
+    let result = match Cli::parse().command {
+        Command::Run(args) => run(&args),
+        Command::Story(args) => story(&args),
+        Command::Map(args) => map(&args),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("error: {message}");

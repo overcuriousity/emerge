@@ -1,0 +1,318 @@
+//! The brain in the station: what goods can become, and routines seeded by the scenario.
+mod common;
+use colony_core::brain::readable::{ReadableBrain, Routine, rebind, search};
+use colony_core::brain::valuation::potential;
+use colony_core::*;
+use common::*;
+use rand::SeedableRng;
+
+fn recipe(cat: &Catalogue, key: &str, from: &str, to: &str) -> RecipeDef {
+    RecipeDef { key: key.into(), minutes: 5, inputs: vec![(good(cat, from), Qty::units(1))], outputs: vec![(good(cat, to), Qty::units(1))], at: None, power: 0.0 }
+}
+
+/// The fixture station with `melt` (ice → water) and `crush` (ore → ice) added to the catalogue,
+/// known as the caller says.
+fn with_chain(know: &[&str], edit: impl FnOnce(&mut Catalogue, &mut Scenario, &mut Settings)) -> World {
+    build_station_with(1, BrainKind::Random, |cat, sc, s| {
+        let melt = recipe(cat, "melt", "ice", "water");
+        let crush = recipe(cat, "crush", "ore", "ice");
+        cat.recipes.push(melt);
+        cat.recipes.push(crush);
+        for k in know {
+            sc.known_recipes.push(cat.recipe(k).unwrap());
+        }
+        edit(cat, sc, s);
+    })
+    .world
+}
+
+fn holding(w: &World, list: &[(&str, f64)]) -> Vec<Qty> {
+    let mut h = vec![Qty::ZERO; w.catalogue.goods.len()];
+    for (k, q) in list {
+        h[good(&w.catalogue, k).index()] = Qty::from_f64(*q);
+    }
+    h
+}
+
+fn thirsty(w: &World) -> Observation {
+    let mut o = observe(w, AgentId(0));
+    o.needs[w.catalogue.need("water").unwrap().index()] = 0.1;
+    o
+}
+
+#[test]
+fn ice_counts_as_the_water_it_can_become() {
+    let w = with_chain(&["melt"], |_, _, _| {});
+    let water = good(&w.catalogue, "water");
+    let p = potential(&holding(&w, &[("ice", 2.0)]), &thirsty(&w), &w.catalogue, &w.settings);
+    assert!((p[water.index()] - 2.0 * 0.8).abs() < 1e-9, "{p:?}");
+    let w = with_chain(&[], |_, _, _| {});
+    let p = potential(&holding(&w, &[("ice", 2.0)]), &thirsty(&w), &w.catalogue, &w.settings);
+    assert_eq!(p[water.index()], 0.0);
+}
+
+#[test]
+fn goods_that_do_something_themselves_count_as_themselves() {
+    let w = with_chain(&["melt", "cook"], |_, _, _| {});
+    let h = holding(&w, &[("water", 2.0), ("plants", 1.5)]);
+    let p = potential(&h, &thirsty(&w), &w.catalogue, &w.settings);
+    assert_eq!(p, h.iter().map(|q| q.as_f64()).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_two_step_chain_is_discounted_twice() {
+    let w = with_chain(&["melt", "crush"], |_, _, _| {});
+    let water = good(&w.catalogue, "water");
+    let p = potential(&holding(&w, &[("ore", 1.0)]), &thirsty(&w), &w.catalogue, &w.settings);
+    assert!((p[water.index()] - 0.64).abs() < 1e-9, "{p:?}");
+}
+
+#[test]
+fn chains_stop_at_the_step_limit() {
+    let w = with_chain(&["melt", "crush"], |_, _, s| s.chain_max_steps = 1);
+    let water = good(&w.catalogue, "water");
+    let p = potential(&holding(&w, &[("ore", 1.0), ("ice", 1.0)]), &thirsty(&w), &w.catalogue, &w.settings);
+    assert!((p[water.index()] - 0.8).abs() < 1e-9, "only the ice counts: {p:?}");
+}
+
+#[test]
+fn a_machine_in_view_turns_inputs_into_what_it_makes() {
+    // The hydroponics makes plants from water and nutrients: nutrients count by the water in hand.
+    let w = with_chain(&[], |_, sc, _| sc.known_recipes.clear());
+    let plants = good(&w.catalogue, "plants");
+    let mut o = observe(&w, AgentId(0));
+    o.needs[w.catalogue.need("food").unwrap().index()] = 0.1;
+    let with_water = potential(&holding(&w, &[("nutrients", 1.0), ("water", 0.25)]), &o, &w.catalogue, &w.settings);
+    // 0.25 water is enough for 0.125 nutrients: 0.125 x 4 plants per nutrient x 0.8.
+    assert!((with_water[plants.index()] - 0.125 * 4.0 * 0.8).abs() < 1e-9, "{with_water:?}");
+    let without = potential(&holding(&w, &[("nutrients", 1.0)]), &o, &w.catalogue, &w.settings);
+    // No water in hand: the partner costs one more discount.
+    assert!((without[plants.index()] - 4.0 * 0.8 * 0.8).abs() < 1e-9, "{without:?}");
+}
+
+#[test]
+fn a_one_step_agent_fetches_ice_when_thirsty_and_knows_how_to_melt() {
+    let w = with_chain(&["melt"], |cat, sc, _| {
+        let tap = cat.object("tap").unwrap();
+        sc.objects.retain(|o| o.kind != tap);
+        sc.endowment.retain(|(g, _)| *g != cat.good("water").unwrap());
+        sc.objects.push(ObjectPlacement {
+            kind: cat.object("mining_probe").unwrap(),
+            pos: at(5, 1),
+            owner: None,
+            on: false,
+            inputs: vec![],
+            outputs: vec![(cat.good("ice").unwrap(), Qty::units(8))],
+            stored: vec![],
+        });
+    });
+    let mut o = thirsty(&w);
+    o.traits.iq = 70.0;
+    let probe = object_of(&w, "mining_probe");
+    let ice = good(&w.catalogue, "ice");
+    let c = candidates(&w, AgentId(0));
+    let hits = (0..50u64)
+        .filter(|k| search(&o, &c, &w.catalogue, &w.settings, &mut SimRng::seed_from_u64(*k))[0].actions == [Action::GatherFrom { object: probe, good: ice }])
+        .count();
+    assert!(hits >= 40, "{hits} of 50");
+}
+
+const ROUTINES: &str = r#"
+[[routine]]
+agents = "all"
+prior_rate = 0.2
+steps = [{ gather_from = "tap", good = "water" }, { consume = "water" }]
+
+[[routine]]
+agents = [1]
+prior_rate = 0.1
+steps = [{ rest_at = "bed", minutes = 480 }]
+"#;
+
+fn seeded(extra: &str, edit: impl FnOnce(&mut Catalogue, &mut Scenario)) -> Simulation {
+    let mut settings = parse_settings(SETTINGS).unwrap();
+    settings.experiment_base = 0.0;
+    let mut cat = station_catalogue();
+    let mut sc = parse_scenario(&format!("{STATION_SCENARIO}\n{extra}"), &cat).unwrap();
+    edit(&mut cat, &mut sc);
+    Simulation::new(settings, cat, &sc, 1, BrainKind::Readable)
+}
+
+fn routines(sim: &Simulation, a: u32) -> Vec<Routine> {
+    match sim.brain(AgentId(a)) {
+        AnyBrain::Readable(b) => b.routines.clone(),
+        _ => panic!("readable expected"),
+    }
+}
+
+#[test]
+fn seeded_routines_are_bound_to_the_nearest_object() {
+    let sim = seeded(ROUTINES, |cat, sc| {
+        sc.agent_start = vec![at(1, 1), at(5, 5)];
+        let tap = cat.object("tap").unwrap();
+        let mut proto = sc.objects.iter().find(|o| o.kind == tap).unwrap().clone();
+        sc.objects.retain(|o| o.kind != tap);
+        for (x, y) in [(1, 3), (6, 5)] {
+            proto.pos = at(x, y);
+            sc.objects.push(proto.clone());
+        }
+    });
+    let w = &sim.world;
+    let water = good(&w.catalogue, "water");
+    let tap_at = |p: Pos| w.objects.iter().find(|o| o.pos == p).unwrap().id;
+    let r0 = routines(&sim, 0);
+    assert_eq!(r0.len(), 1);
+    assert_eq!(r0[0].actions, vec![Action::GatherFrom { object: tap_at(at(1, 3)), good: water }, Action::Consume { good: water }]);
+    assert_eq!((r0[0].runs, r0[0].mean_rate), (1, 0.2));
+    let r1 = routines(&sim, 1);
+    assert_eq!(r1[0].actions[0], Action::GatherFrom { object: tap_at(at(6, 5)), good: water });
+    let bed = object_of(w, "bed");
+    assert_eq!(r1[1].actions, vec![Action::RestAt { object: bed, minutes: 480 }]);
+}
+
+#[test]
+fn a_routine_whose_object_type_is_missing_is_skipped() {
+    let sim = seeded(ROUTINES, |cat, sc| {
+        let bed = cat.object("bed").unwrap();
+        sc.objects.retain(|o| o.kind != bed);
+    });
+    assert_eq!(routines(&sim, 1).len(), 1, "only the drinking routine");
+}
+
+#[test]
+fn routine_steps_name_known_keys() {
+    let bad = format!("{STATION_SCENARIO}\n[[routine]]\nagents = \"all\"\nprior_rate = 0.1\nsteps = [{{ gather_from = \"tapp\", good = \"water\" }}]\n");
+    assert!(matches!(parse_scenario(&bad, &station_catalogue()), Err(DataError::UnknownKey { file: "scenario", .. })));
+    let two = format!("{STATION_SCENARIO}\n[[routine]]\nagents = \"all\"\nprior_rate = 0.1\nsteps = [{{ consume = \"water\", craft = \"cook\" }}]\n");
+    assert!(matches!(parse_scenario(&two, &station_catalogue()), Err(DataError::Invalid { file: "scenario", .. })));
+    let who = format!("{STATION_SCENARIO}\n[[routine]]\nagents = [7]\nprior_rate = 0.1\nsteps = [{{ consume = \"water\" }}]\n");
+    assert!(matches!(parse_scenario(&who, &station_catalogue()), Err(DataError::Invalid { file: "scenario", .. })));
+}
+
+#[test]
+fn a_routine_is_rebound_when_its_object_is_gone() {
+    let sim = seeded(ROUTINES, |cat, sc| {
+        let tap = cat.object("tap").unwrap();
+        let mut proto = sc.objects.iter().find(|o| o.kind == tap).unwrap().clone();
+        proto.pos = at(2, 5);
+        sc.objects.push(proto);
+    });
+    let mut w = sim.world.clone();
+    let water = good(&w.catalogue, "water");
+    let AnyBrain::Readable(brain) = sim.brain(AgentId(0)) else { panic!() };
+    let mut brain: ReadableBrain = (**brain).clone();
+    let first = brain.routines[0].actions[0];
+    let Action::GatherFrom { object: old, .. } = first else { panic!("{first:?}") };
+    // The agent moves where another tap is nearer and knows of one tap only: the old one is out of view.
+    w.settings.objects_per_type_seen = 1;
+    w.agents[0].pos = at(5, 5);
+    w.agents[0].room = w.station.room_at(at(5, 5));
+    let o = observe(&w, AgentId(0));
+    let other = w.objects.iter().find(|x| x.kind == w.objects[old.index()].kind && x.id != old).unwrap().id;
+    let rebound = rebind(&brain.routines[0].actions, &o, &brain.object_kinds);
+    assert_eq!(rebound, vec![Action::GatherFrom { object: other, good: water }, Action::Consume { good: water }]);
+    // And deciding uses it.
+    brain.routines[0].mean_rate = 99.0;
+    brain.aspiration = 100.0;
+    let mut o2 = o.clone();
+    o2.needs[w.catalogue.need("water").unwrap().index()] = 0.3;
+    o2.traits.iq = 70.0;
+    let c = candidates(&w, AgentId(0));
+    assert_eq!(brain.decide(&o2, &c, &mut SimRng::seed_from_u64(1)), Choice::Plan(rebound));
+}
+
+#[test]
+fn a_starving_agent_eats_the_food_it_holds() {
+    // Found tracing a death: an agent with food at 0.17 held two paste and would not eat them,
+    // because eating emptied its reserves, which then outweighed the hunger.
+    let w = with_chain(&[], |cat, sc, s| {
+        let shelf = cat.object("shelf").unwrap();
+        sc.objects.retain(|o| o.kind != shelf);
+        // Paste-sized portions, eaten to satiety, as in the shipped station.
+        let plants = cat.good("plants").unwrap();
+        cat.goods[plants.index()].effects[0].1 = 0.5;
+        s.consume_max_units = 8.0;
+    });
+    let (plants, food) = (good(&w.catalogue, "plants"), w.catalogue.need("food").unwrap().index());
+    let mut wo = w.clone();
+    wo.agents[0].needs.fill[food] = 0.17;
+    let mut o = observe(&wo, AgentId(0));
+    o.traits.iq = 100.0;
+    let eat = Action::Consume { good: plants };
+    // As in the traced death: the food in hand is all the reserve there is, and water is fine.
+    o.holdings[good(&w.catalogue, "water").index()] = Qty::units(12);
+    o.holdings[plants.index()] = Qty::units(2);
+    let reserves = w.catalogue.need("reserves").unwrap().index();
+    o.needs[reserves] = colony_core::reserve_fill_net(&o.holdings, &o.needs, w.catalogue.need("reserves").unwrap(), &w.catalogue, &w.settings);
+    let f = forecast(&o, &eat, &w.catalogue, &w.settings);
+    println!("reserves {} -> {}", o.needs[reserves], f.needs[reserves]);
+    assert!(colony_core::brain::readable::rate_between(&o, &f, &w.catalogue, &w.settings) > 0.0, "eating when starving must pay");
+    let best = &search(&o, &candidates(&wo, AgentId(0)), &w.catalogue, &w.settings, &mut SimRng::seed_from_u64(1))[0];
+    assert_eq!(best.actions[0], eat, "{best:?}");
+}
+
+#[test]
+fn goods_in_hand_count_with_the_pressure_using_them_would_build() {
+    // Found tracing a death: an agent with water and food at 0 held both and rested for a day,
+    // because goods in hand counted as if used without the relief they would cost, while using
+    // them paid that cost in full.
+    let w = with_chain(&[], |cat, _, s| {
+        let water = cat.good("water").unwrap();
+        cat.goods[water.index()].effects[0].1 = 1.0;
+        let plants = cat.good("plants").unwrap();
+        cat.goods[plants.index()].effects[0].1 = 0.5;
+        s.consume_max_units = 8.0;
+    });
+    let cat = &w.catalogue;
+    let (water, plants) = (good(cat, "water"), good(cat, "plants"));
+    let mut o = observe(&w, AgentId(0));
+    o.traits.iq = 115.0;
+    for (k, v) in [("water", 0.0), ("food", 0.0), ("relief", 0.5)] {
+        o.needs[cat.need(k).unwrap().index()] = v;
+    }
+    o.holdings[water.index()] = Qty::units(4);
+    o.holdings[plants.index()] = Qty::units(4);
+    let mut f = o.clone();
+    for a in [Action::Relieve { at: None }, Action::Consume { good: water }, Action::Consume { good: plants }] {
+        f = forecast(&f, &a, cat, &w.settings);
+    }
+    let rate = colony_core::brain::readable::rate_between(&o, &f, cat, &w.settings);
+    assert!(rate > 0.05, "relieving, drinking and eating must pay well: {rate}");
+    let best = &search(&o, &candidates(&w, AgentId(0)), cat, &w.settings, &mut SimRng::seed_from_u64(1))[0];
+    assert!(!matches!(best.actions[0], Action::Rest { .. } | Action::RestAt { .. }), "{best:?}");
+}
+
+#[test]
+fn three_rests_are_worth_no_more_per_minute_than_one() {
+    // Found tracing the station: measured against idling for a whole day, a day of rest looked ten
+    // times better per minute than one rest, so agents slept through thirst and through the air
+    // running out. Each step is now measured against idling for that step.
+    let w = with_chain(&[], |_, _, _| {});
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let mut o = observe(&w, AgentId(0));
+    o.needs[cat.need("rest").unwrap().index()] = 0.95;
+    let rest = Action::Rest { minutes: 480 };
+    let c = candidates(&w, AgentId(0));
+    let one = colony_core::brain::readable::expected_rate(&[rest], &o, &c, cat, s).unwrap();
+    let three = colony_core::brain::readable::expected_rate(&[rest, rest, rest], &o, &c, cat, s).unwrap();
+    assert!(three <= one * 1.5, "one rest {one}, three {three}");
+}
+
+#[test]
+fn a_routine_learns_its_rate_step_by_step() {
+    let w = with_chain(&[], |_, _, _| {});
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let mut o = observe(&w, AgentId(0));
+    o.needs[cat.need("rest").unwrap().index()] = 0.95;
+    let rest = Action::Rest { minutes: 480 };
+    let c = candidates(&w, AgentId(0));
+    let mut states = vec![o.clone()];
+    for _ in 0..3 {
+        let next = forecast(states.last().unwrap(), &rest, cat, s);
+        states.push(next);
+    }
+    let mut b = ReadableBrain::new(cat, s);
+    b.feedback_steps(&states, &[rest, rest, rest], true);
+    let expected = colony_core::brain::readable::expected_rate(&[rest, rest, rest], &o, &c, cat, s).unwrap();
+    assert!((b.routines[0].mean_rate - expected).abs() < 1e-9, "{} vs {expected}", b.routines[0].mean_rate);
+}

@@ -7,6 +7,18 @@ use crate::brain::Observation;
 use crate::data::{Catalogue, Settings};
 use crate::units::{GoodId, NeedId, Qty};
 
+/// The best known way to turn one unit of a good into something that meets a need.
+#[derive(Clone, Debug)]
+struct Route {
+    /// The good with need effects it ends as.
+    to: GoodId,
+    /// Units of `to` per unit, all steps and discounts included.
+    factor: f64,
+    /// For the first step: partners in hand, as units of the partner needed per unit of this good.
+    partners: Vec<(GoodId, f64)>,
+    score: f64,
+}
+
 /// What the agent believes about exchange. Nothing updates it yet; exchange arrives in stage 3.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Beliefs {
@@ -69,6 +81,117 @@ pub fn standing(needs: &[f64], holdings: &[Qty], stress: f64, cat: &Catalogue, s
         }
     }
     -now + s.held_value_share * (now - dissatisfaction_under(&if_all_used, stress, cat, s))
+}
+
+/// How well off the agent judges itself, as [`standing`], with goods in hand given as units
+/// (for instance from [`potential`]).
+pub fn standing_units(needs: &[f64], units: &[f64], stress: f64, cat: &Catalogue, s: &Settings) -> f64 {
+    let now = dissatisfaction_under(needs, stress, cat, s);
+    let mut if_all_used = needs.to_vec();
+    for (good, held) in cat.goods.iter().zip(units) {
+        for (need, fill) in &good.effects {
+            let f = &mut if_all_used[need.index()];
+            *f = (*f + fill * held).min(1.0);
+        }
+    }
+    // Using them would also build the pressure that eating and drinking build.
+    for (p, def) in cat.needs.iter().enumerate() {
+        if def.kind == crate::data::NeedKind::Pressure {
+            let fed: f64 = def.fed_by.iter().map(|n| (if_all_used[n.index()] - needs[n.index()]).max(0.0)).sum();
+            if_all_used[p] = (if_all_used[p] - fed * def.pressure_per_fill).clamp(0.0, 1.0);
+        }
+    }
+    -now + s.held_value_share * (now - dissatisfaction_under(&if_all_used, stress, cat, s))
+}
+
+/// What the goods in hand could become: each good is counted as the consumable it can best be
+/// turned into, through recipes the agent knows and processes of objects it sees, with
+/// `chain_discount` per step. Units per `GoodId`.
+///
+/// A good that meets a need itself counts as itself. A good taken together with others in one
+/// step counts only as far as the scarcest partner in hand allows; a partner not in hand at all
+/// costs one more discount.
+pub fn potential(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<f64> {
+    let mut units: Vec<f64> = holdings.iter().map(|q| q.as_f64()).collect();
+    let inert = |g: usize| cat.goods[g].effects.is_empty();
+    if !holdings.iter().enumerate().any(|(g, q)| *q > Qty::ZERO && inert(g)) {
+        return units;
+    }
+    let routes = routes(holdings, obs, cat, s);
+    for (g, held) in holdings.iter().enumerate() {
+        if *held == Qty::ZERO || !inert(g) {
+            continue;
+        }
+        units[g] = 0.0;
+        let Some(r) = &routes[g] else { continue };
+        let mut usable = held.as_f64();
+        for (p, per_unit) in &r.partners {
+            usable = usable.min(holdings[p.index()].as_f64() / per_unit);
+        }
+        units[r.to.index()] += usable * r.factor;
+    }
+    units
+}
+
+/// Inputs and outputs of a recipe or a process.
+type Conversion<'a> = (&'a [(GoodId, Qty)], &'a [(GoodId, Qty)]);
+
+/// Per good, the best route to a consumable, working backwards from the consumables for at most
+/// `chain_max_steps` steps. Routes are compared by how much dissatisfaction they would remove now.
+fn routes(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Option<Route>> {
+    let n = cat.goods.len();
+    // Every conversion the agent knows of: recipes it knows, processes of machines it sees.
+    let mut conversions: Vec<Conversion> = Vec::new();
+    for r in &obs.known_recipes {
+        if let Some(def) = cat.recipes.get(r.index()) {
+            conversions.push((&def.inputs, &def.outputs));
+        }
+    }
+    let mut kinds: Vec<usize> = obs.objects.iter().map(|v| v.kind.index()).collect();
+    kinds.sort();
+    kinds.dedup();
+    for k in kinds {
+        for p in &cat.objects[k].processes {
+            conversions.push((&p.inputs, &p.outputs));
+        }
+    }
+    // A route always ends at a good that meets a need, so only those are worth valuing.
+    let worth: Vec<f64> = (0..n).map(|g| if cat.goods[g].effects.is_empty() { 0.0 } else { use_value(GoodId(g as u16), &obs.needs, cat, s) }).collect();
+    let mut best: Vec<Option<Route>> = (0..n)
+        .map(|g| (!cat.goods[g].effects.is_empty()).then(|| Route { to: GoodId(g as u16), factor: 1.0, partners: Vec::new(), score: worth[g] }))
+        .collect();
+    for _ in 0..s.chain_max_steps {
+        let mut next = best.clone();
+        for (inputs, outputs) in &conversions {
+            for (o, out_qty) in outputs.iter() {
+                let Some(via) = &best[o.index()] else { continue };
+                for (i, in_qty) in inputs.iter() {
+                    if !cat.goods[i.index()].effects.is_empty() || in_qty.0 == 0 {
+                        continue;
+                    }
+                    let mut factor = out_qty.as_f64() / in_qty.as_f64() * via.factor * s.chain_discount;
+                    let mut partners = Vec::new();
+                    for (p, p_qty) in inputs.iter().filter(|(p, _)| p != i) {
+                        if holdings[p.index()] > Qty::ZERO {
+                            partners.push((*p, p_qty.as_f64() / in_qty.as_f64()));
+                        } else {
+                            factor *= s.chain_discount;
+                        }
+                    }
+                    let score = factor * worth[via.to.index()];
+                    let better = match &next[i.index()] {
+                        None => true,
+                        Some(r) => score > r.score || (score == r.score && factor > r.factor),
+                    };
+                    if better {
+                        next[i.index()] = Some(Route { to: via.to, factor, partners, score });
+                    }
+                }
+            }
+        }
+        best = next;
+    }
+    best
 }
 
 /// Dissatisfaction as a share of the worst possible, 0 (content) to 1 (every need empty).

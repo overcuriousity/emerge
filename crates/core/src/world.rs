@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::data::{Catalogue, NeedKind, Scenario, Settings};
 use crate::needs::Needs;
-use crate::units::{AgentId, DAY, GoodId, Minutes, NeedId, Qty, RecipeId, SourceId};
+use crate::object::Object;
+use crate::station::{Pos, RoomId, Station};
+use crate::units::{AgentId, DAY, GoodId, Minutes, NeedId, ObjectId, Qty, RecipeId, SourceId};
 
 /// The one random generator of a simulation. Everything random draws from it, in a fixed order.
 pub type SimRng = rand_chacha::ChaCha8Rng;
@@ -39,6 +41,11 @@ pub struct Agent {
     pub known_recipes: Vec<RecipeId>,
     pub alive: bool,
     pub died_of: Option<NeedId>,
+    /// The tile the agent stands on; while walking, the end of the last leg finished.
+    #[serde(default)]
+    pub pos: Pos,
+    #[serde(default)]
+    pub room: Option<RoomId>,
 }
 
 /// A stand-in for a producing machine: it refills by itself up to a cap.
@@ -91,6 +98,25 @@ pub struct World {
     pub agents: Vec<Agent>,
     pub sources: Vec<Source>,
     pub ledger: Ledger,
+    #[serde(default)]
+    pub station: Station,
+    #[serde(default)]
+    pub objects: Vec<Object>,
+    /// Goods lying on the floor, per room, indexed by `GoodId`.
+    #[serde(default)]
+    pub floor: Vec<Vec<Qty>>,
+    /// The station's shared air, per good.
+    #[serde(default)]
+    pub air: Vec<Qty>,
+    /// Whether the power grid is up.
+    #[serde(default)]
+    pub grid_up: bool,
+    /// The moment the infrastructure was last brought up to date.
+    #[serde(default)]
+    pub last_tick: Minutes,
+    /// Per need, thousandth-minutes of breathing not yet booked, so rounding never loses anything.
+    #[serde(default)]
+    pub breath_remainder: Vec<u64>,
 }
 
 impl World {
@@ -101,6 +127,14 @@ impl World {
         // Settings are validated to be non-negative and finite, so these cannot fail.
         let iq = Normal::new(settings.iq_mean, settings.iq_sd).expect("validated settings");
         let other = Normal::new(settings.trait_mean, settings.trait_sd).expect("validated settings");
+
+        // The scenario was checked when it was parsed; a hand-built one with a broken map gets an empty station.
+        let mut station = scenario.station().unwrap_or_default();
+        for setup in &scenario.rooms {
+            if let Some(r) = station.room_at(setup.at) {
+                station.rooms[r.index()].owner = setup.owner.map(AgentId);
+            }
+        }
 
         let mut agents = Vec::with_capacity(scenario.agents as usize);
         for i in 0..scenario.agents {
@@ -125,7 +159,11 @@ impl World {
                 known_recipes: scenario.known_recipes.clone(),
                 alive: true,
                 died_of: None,
+                pos: if scenario.agent_start.is_empty() { Pos::default() } else { scenario.agent_start[i as usize % scenario.agent_start.len()] },
+                room: None,
             });
+            let agent = agents.last_mut().expect("just pushed");
+            agent.room = station.room_at(agent.pos);
         }
 
         let mut sources = Vec::with_capacity(scenario.sources.len());
@@ -144,7 +182,81 @@ impl World {
             });
         }
 
-        World { now: Minutes(0), settings, catalogue, agents, sources, ledger }
+        let mut objects = Vec::with_capacity(scenario.objects.len());
+        for (i, p) in scenario.objects.iter().enumerate() {
+            let mut fill = |list: &[(GoodId, Qty)]| {
+                let mut v = vec![Qty::ZERO; goods];
+                for (good, qty) in list {
+                    v[good.index()] = v[good.index()].saturating_add(*qty);
+                    ledger.add_inflow(*good, *qty);
+                }
+                v
+            };
+            let (inputs, outputs, stored) = (fill(&p.inputs), fill(&p.outputs), fill(&p.stored));
+            objects.push(Object {
+                id: ObjectId(i as u32),
+                kind: p.kind,
+                pos: p.pos,
+                room: station.room_at(p.pos),
+                owner: p.owner.map(AgentId),
+                on: p.on,
+                condition: 1.0,
+                inputs,
+                outputs,
+                stored,
+                next_process: 0,
+                progress: 0,
+                running: false,
+                users: Vec::new(),
+                stopped: None,
+            });
+        }
+        let floor = vec![vec![Qty::ZERO; goods]; station.rooms.len()];
+        let mut air = vec![Qty::ZERO; goods];
+        for (good, qty) in &scenario.air {
+            air[good.index()] = air[good.index()].saturating_add(*qty);
+            ledger.add_inflow(*good, *qty);
+        }
+
+        let breath_remainder = vec![0; catalogue.needs.len()];
+        let mut w = World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, last_tick: Minutes(0), breath_remainder };
+        w.refresh_ambient();
+        w
+    }
+
+    /// How full an ambient need is for everyone: what the air holds against what all the living
+    /// breathe over `ambient_buffer_days`. Full when nobody is alive.
+    pub fn ambient_fill(&self, need: NeedId) -> f64 {
+        let living = self.agents.iter().filter(|a| a.alive).count();
+        ambient_fill_from(&self.air, living, &self.catalogue.needs[need.index()], &self.settings)
+    }
+
+    /// Sets every living agent's ambient needs from the air.
+    pub fn refresh_ambient(&mut self) {
+        for (i, def) in self.catalogue.needs.iter().enumerate() {
+            if def.kind != NeedKind::Ambient {
+                continue;
+            }
+            let fill = self.ambient_fill(NeedId(i as u16));
+            for agent in self.agents.iter_mut().filter(|a| a.alive) {
+                agent.needs.fill[i] = fill;
+            }
+        }
+    }
+
+    /// What a death leaves: the agent's goods drop onto the floor of its room, and the body's goods
+    /// (the catalogue's `body`) are added there. An agent in no room keeps what it held.
+    pub fn bury(&mut self, a: AgentId) {
+        let Some(room) = self.agents[a.index()].room else { return };
+        let holdings = std::mem::replace(&mut self.agents[a.index()].holdings, vec![Qty::ZERO; self.catalogue.goods.len()]);
+        let floor = &mut self.floor[room.index()];
+        for (f, q) in floor.iter_mut().zip(holdings) {
+            *f = f.saturating_add(q);
+        }
+        for (good, qty) in &self.catalogue.body {
+            floor[good.index()] = floor[good.index()].saturating_add(*qty);
+            self.ledger.add_inflow(*good, *qty);
+        }
     }
 
     /// Books the source's production up to `to`. What would exceed the cap is never produced.
@@ -184,6 +296,47 @@ impl World {
         self.sources.iter().filter(move |s| s.owner.is_none_or(|o| o == a)).take(self.settings.max_observed_sources)
     }
 
+    /// The objects an agent knows of, with the length of the path to each: per object type, the
+    /// `objects_per_type_seen` nearest it can reach, whoever owns them, by path length, ties by ID.
+    /// Listed by ID. Both what a brain is shown and what it is offered are drawn from this.
+    pub fn visible_objects_with_distance(&self, a: AgentId) -> Vec<(ObjectId, u32)> {
+        if self.objects.is_empty() {
+            return Vec::new();
+        }
+        let table = self.station.distances(self.agents[a.index()].pos);
+        let mut near: Vec<(u16, u32, ObjectId)> = self
+            .objects
+            .iter()
+            .filter_map(|o| self.station.distance_in(&table, o.pos).map(|d| (o.kind.0, d, o.id)))
+            .collect();
+        near.sort();
+        let mut out = Vec::new();
+        let mut taken = 0;
+        let mut kind = None;
+        for (k, d, id) in near {
+            if kind != Some(k) {
+                kind = Some(k);
+                taken = 0;
+            }
+            if taken < self.settings.objects_per_type_seen {
+                out.push((id, d));
+                taken += 1;
+            }
+        }
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    pub fn visible_objects(&self, a: AgentId) -> Vec<ObjectId> {
+        self.visible_objects_with_distance(a).into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// Whether a path leads from where the agent stands to `p`.
+    pub fn reachable(&self, a: AgentId, p: Pos) -> bool {
+        let from = self.agents[a.index()].pos;
+        from == p || self.station.path(from, p).is_some()
+    }
+
     pub fn carried_weight(&self, a: AgentId) -> f64 {
         let agent = &self.agents[a.index()];
         agent.holdings.iter().zip(&self.catalogue.goods).map(|(q, g)| q.as_f64() * g.weight).sum()
@@ -194,11 +347,15 @@ impl World {
         reserve_fill(&self.agents[a.index()].holdings, need, &self.catalogue, &self.settings)
     }
 
-    /// Every good that ever entered and has not left must be held by someone or sit in a source.
+    /// Every good that ever entered and has not left must be held by someone, sit in a source or an
+    /// object, lie on a floor or be in the air.
     pub fn check_conservation(&self) -> Result<(), ConservationError> {
         for g in 0..self.catalogue.goods.len() {
             let held_by_agents = self.agents.iter().fold(Qty::ZERO, |sum, a| sum.saturating_add(a.holdings[g]));
             let held = self.sources.iter().filter(|s| s.good.index() == g).fold(held_by_agents, |sum, s| sum.saturating_add(s.stock));
+            let held = self.objects.iter().fold(held, |sum, o| sum.saturating_add(o.inputs[g]).saturating_add(o.outputs[g]).saturating_add(o.stored[g]));
+            let held = self.floor.iter().fold(held, |sum, f| sum.saturating_add(f[g]));
+            let held = held.saturating_add(self.air.get(g).copied().unwrap_or_default());
             let (inflow, outflow) = (self.ledger.inflow[g], self.ledger.outflow[g]);
             if inflow.0.checked_sub(outflow.0) != Some(held.0) {
                 return Err(ConservationError { good: GoodId(g as u16), inflow, outflow, held });
@@ -208,8 +365,28 @@ impl World {
     }
 }
 
+/// How full a reserve need is as the agent feels it: days of supply of the scarcest survival need
+/// against the target, counting only what is left after the present lack of each need is made
+/// good. Food one needs now is not a reserve, so eating it when hungry does not spend reserves.
+/// What a brain is shown and what it forecasts.
+pub fn reserve_fill_net(holdings: &[Qty], fill: &[f64], need: NeedId, cat: &Catalogue, s: &Settings) -> f64 {
+    reserve_fill_less(holdings, Some(fill), need, cat, s)
+}
+
+/// How full an ambient need is, from what the air holds and how many breathe. Shared by the world
+/// and by a brain's forecast.
+pub fn ambient_fill_from(air: &[Qty], living: usize, def: &crate::data::NeedDef, s: &Settings) -> f64 {
+    let Some(good) = def.good else { return 1.0 };
+    let wanted = living as f64 * def.per_agent_per_day.as_f64() * s.ambient_buffer_days;
+    if wanted <= 0.0 { 1.0 } else { (air.get(good.index()).copied().unwrap_or_default().as_f64() / wanted).min(1.0) }
+}
+
 /// Shared by the world and by a brain's forecast, which only has holdings to go on.
 pub fn reserve_fill(holdings: &[Qty], need: NeedId, cat: &Catalogue, s: &Settings) -> f64 {
+    reserve_fill_less(holdings, None, need, cat, s)
+}
+
+fn reserve_fill_less(holdings: &[Qty], fill: Option<&[f64]>, need: NeedId, cat: &Catalogue, s: &Settings) -> f64 {
     let target_days = cat.needs[need.index()].target_days;
     let mut scarcest: Option<f64> = None;
     for (i, def) in cat.needs.iter().enumerate() {
@@ -228,6 +405,9 @@ pub fn reserve_fill(holdings: &[Qty], need: NeedId, cat: &Catalogue, s: &Setting
         }
         if !any_good_fills_it {
             continue;
+        }
+        if let Some(fill) = fill {
+            supply = (supply - (1.0 - fill[i]).max(0.0)).max(0.0);
         }
         let days = supply / def.drain_per_day;
         scarcest = Some(scarcest.map_or(days, |s: f64| s.min(days)));

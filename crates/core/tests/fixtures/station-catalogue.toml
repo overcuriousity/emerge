@@ -1,0 +1,191 @@
+# FROZEN station fixture for unit tests: the stage 1 fixture catalogue plus station goods and object types. Do not edit to tune.
+
+[[need]]
+key = "water"
+level = 1
+kind = "drain"
+drain_per_day = 1.0
+health_loss_per_day_when_empty = 0.5
+
+[[need]]
+key = "food"
+walk_drain_factor = 1.5
+level = 1
+kind = "drain"
+drain_per_day = 0.5
+health_loss_per_day_when_empty = 0.1
+
+[[need]]
+key = "rest"
+level = 1
+kind = "drain"
+drain_per_day = 1.0
+health_loss_per_day_when_empty = 0.05
+rest_fill_per_hour = 0.125
+
+[[need]]
+key = "reserves"
+level = 2
+kind = "reserve"
+target_days = 3.0
+
+[[need]]
+key = "comfort"
+level = 4
+kind = "drain"
+drain_per_day = 0.5
+health_loss_per_day_when_empty = 0.0
+
+[[good]]
+key = "water"
+weight = 1.0
+effects = [{ need = "water", fill = 0.25 }]
+
+[[good]]
+key = "plants"
+weight = 1.0
+effects = [{ need = "food", fill = 0.2 }]
+
+[[good]]
+key = "meal"
+weight = 1.0
+effects = [{ need = "food", fill = 0.4 }, { need = "comfort", fill = 0.3 }]
+
+[[recipe]]
+key = "cook"
+minutes = 30
+inputs = [{ good = "plants", qty = 1.0 }, { good = "water", qty = 0.5 }]
+outputs = [{ good = "meal", qty = 1.0 }]
+
+[[good]]
+key = "nutrients"
+weight = 1.0
+
+[[good]]
+key = "waste"
+weight = 1.0
+
+[[good]]
+key = "parts"
+weight = 1.0
+
+[[object]]
+key = "tap"
+output_cap = 30.0
+[[object.process]]
+minutes = 10
+power = 0.0
+outputs = [{ good = "water", qty = 1.0 }]
+
+[[object]]
+key = "hydroponics"
+input_cap = 20.0
+output_cap = 20.0
+wear_per_day = 0.001
+repair = [{ good = "parts", qty = 1.0 }]
+[[object.process]]
+minutes = 240
+power = 0.5
+inputs = [{ good = "water", qty = 1.0 }, { good = "nutrients", qty = 0.5 }]
+outputs = [{ good = "plants", qty = 2.0 }]
+
+[[object]]
+key = "shelf"
+storage = 50.0
+
+[[object]]
+key = "bed"
+users = 1
+need_effects = [{ need = "rest", fill = 0.25 }]
+
+[[object]]
+key = "panel"
+repair = [{ good = "parts", qty = 1.0 }]
+[[object.process]]
+minutes = 60
+power = -1.0
+
+[[good]]
+key = "oxygen"
+weight = 1.0
+
+[[good]]
+key = "hydrogen"
+weight = 1.0
+
+[[need]]
+key = "air"
+level = 1
+kind = "ambient"
+good = "oxygen"
+per_agent_per_day = 0.5
+health_loss_per_day_when_empty = 20.0
+
+[[need]]
+key = "relief"
+level = 1
+kind = "pressure"
+produces = "waste"
+per_fill = 1.0
+fed_by = ["water", "food"]
+pressure_per_fill = 0.5
+felt_below = 0.5
+health_loss_per_day_when_empty = 0.02
+
+[[object]]
+key = "electrolyser"
+vents_to_air = ["oxygen"]
+input_cap = 20.0
+output_cap = 20.0
+[[object.process]]
+minutes = 30
+power = 0.0
+inputs = [{ good = "water", qty = 1.0 }]
+outputs = [{ good = "hydrogen", qty = 1.0 }, { good = "oxygen", qty = 0.5 }]
+
+[[object]]
+key = "toilet"
+accepts = ["waste"]
+users = 1
+output_cap = 20.0
+
+[[good]]
+key = "ice"
+weight = 1.0
+
+[[good]]
+key = "ore"
+weight = 1.0
+
+[[good]]
+key = "rare_earth"
+weight = 1.0
+
+[[object]]
+key = "mining_probe"
+input_cap = 20.0
+output_cap = 50.0
+repair = [{ good = "parts", qty = 2.0 }]
+[[object.process]]
+minutes = 360
+inputs = [{ good = "hydrogen", qty = 2.0 }]
+outputs = [{ good = "ice", qty = 8.0 }]
+[[object.process]]
+minutes = 360
+inputs = [{ good = "hydrogen", qty = 2.0 }]
+outputs = [{ good = "ore", qty = 6.0 }]
+[[object.process]]
+minutes = 360
+inputs = [{ good = "hydrogen", qty = 2.0 }]
+outputs = [{ good = "rare_earth", qty = 1.0 }]
+
+[[object]]
+key = "workbench"
+
+[[recipe]]
+key = "make_parts"
+minutes = 60
+at = "workbench"
+power = 0.3
+inputs = [{ good = "ore", qty = 2.0 }]
+outputs = [{ good = "parts", qty = 1.0 }]

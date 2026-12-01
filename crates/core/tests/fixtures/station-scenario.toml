@@ -1,0 +1,42 @@
+# FROZEN station fixture for unit tests. Do not edit to tune.
+# The map of the stage 2 plan: room 0 (left), room 1 (right), room 2 (bottom).
+
+agents = 4
+start_fill = 0.8
+known_recipes = ["cook"]
+endowment = [{ good = "water", qty = 2.0 }, { good = "plants", qty = 2.0 }]
+agent_start = [{ x = 1, y = 1 }]
+air = [{ good = "oxygen", qty = 1000.0 }]
+map = '''
+#########
+#..#....#
+#..D....#
+#..#....#
+####D####
+#.......#
+#########
+'''
+
+[[room]]
+at = { x = 1, y = 1 }
+owner = 0
+
+[[object]]
+kind = "tap"
+pos = { x = 5, y = 1 }
+outputs = [{ good = "water", qty = 10.0 }]
+
+[[object]]
+kind = "hydroponics"
+pos = { x = 6, y = 1 }
+owner = 0
+on = true
+
+[[object]]
+kind = "shelf"
+pos = { x = 1, y = 5 }
+stored = [{ good = "plants", qty = 5.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 2, y = 3 }

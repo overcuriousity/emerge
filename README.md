@@ -2,16 +2,18 @@
 
 A headless simulation of a space colony in which every inhabitant is an individual agent with its own needs, property, skills and decisions.
 Nothing an agent does for a living is scripted: the code contains only primitive actions, and occupations are meant to emerge from them.
-This repository currently holds stage 1 of five: the brain socket, valuation and the first brain, tested with 20 agents and no space.
+This repository holds stages 1 and 2 of five: the brain socket, valuation and the first brain (stage 1, 20 agents and no space), and the station (stage 2): a tile grid of rooms, machines that run by themselves on a shared power grid, shared air, water chemistry, a mining probe, furniture, waste and decay, with agents who walk.
 
 - Design: `docs/superpowers/specs/2026-12-01-colony-core-design.md`
 - What is deferred: `docs/roadmap.md`
-- Plan for this stage: `docs/superpowers/plans/2026-12-01-stage-1-brain-and-valuation.md`
+- Stage 2 findings and handover: `docs/superpowers/stage-2-findings.md`
+- Plans: `docs/superpowers/plans/2026-12-01-stage-1-brain-and-valuation.md`, `docs/superpowers/plans/2026-12-01-stage-2-station.md`
 
 ## Run
 
 ```sh
-cargo run --release -p colony -- run --seed 1 --days 365
+cargo run --release -p colony -- run --seed 1 --days 365                                # stage 1 harness
+cargo run --release -p colony -- run --scenario scenarios/station.toml --days 30        # the station
 ```
 
 Options of `colony run`:
@@ -21,7 +23,8 @@ Options of `colony run`:
 | `--seed N` | 1 | The same seed gives the same history. |
 | `--days N` | 365 | Days to simulate, counted from the start or from where a resumed run left off. |
 | `--brain readable\|random` | readable | Which brain the agents get. `random` is the baseline. |
-| `--settings`, `--catalogue`, `--scenario` | the files below | Data files to load. |
+| `--settings`, `--scenario` | the files below | Data files to load. |
+| `--catalogue` | the one the scenario names, else `data/catalogue.toml` | The catalogue to load. |
 | `--events FILE` | none | Write every event, one JSON object per line. |
 | `--decisions FILE` | none | Write every decision: what the brain saw, its options, its choice. |
 | `--save FILE` | none | Save the whole state when the run ends. |
@@ -34,11 +37,92 @@ A problem with a data file is reported with the file, the entry and the key, and
 | File | Holds |
 | --- | --- |
 | `data/settings.toml` | Every tuning value. None are constants in the code. |
-| `data/catalogue.toml` | Needs, goods and recipes. Adding a type means editing this file. |
-| `scenarios/harness.toml` | The starting population, what each agent owns and knows, and the sources. |
+| `data/catalogue.toml` | Needs, goods and recipes of the stage 1 harness. Adding a type means editing a catalogue. |
+| `data/station-catalogue.toml` | The station's catalogue: the stage 1 types plus air, relief, the station goods, recipes made at machines, and every kind of machine and furniture. |
+| `scenarios/harness.toml` | Stage 1: the starting population, what each agent owns and knows, and the sources that refill by themselves. |
+| `scenarios/station.toml` | Stage 2, "founders who know how to survive": 40 agents, the map, rooms and owners, machines, stocks, and the routines the founders know. |
 
-In this stage water and plants come from sources that refill by themselves.
-They stand in for the machines, the mining probe and the shared systems of stage 2.
+The two catalogues are separate because the harness has no air, no rooms and no beds: the station's needs would kill its agents.
+A scenario names the catalogue it is written for (`catalogue = ...`); the command line loads that one unless `--catalogue` is given.
+
+## Watching a run
+
+```sh
+cargo run --release -p colony -- run --scenario scenarios/station.toml --days 8 --events ev.jsonl --save s.json
+cargo run --release -p colony -- story --events ev.jsonl --agent 5 --from-day 7
+cargo run --release -p colony -- map --resume s.json
+```
+
+`colony story` prints one agent's life from an event file, one line per action, with runs of the same action folded together (`--from-day`, `--to-day`, `--scenario` to name the objects).
+`colony map` prints the station of a saved run; `colony run --map-every DAYS` prints it during a run.
+
+Agent 5, an owner, on day 7 of seed 1:
+
+```
+day 7 05:52  walk to (17, 1), 1 min
+day 7 05:53  take 1.8 plants from shelf
+day 7 05:54  consume water
+day 7 05:57  relieve oneself on the floor
+day 7 06:02  take 0.0 meat from shelf
+day 7 06:03  consume paste
+day 7 06:10  take 2.8 waste from the floor
+day 7 06:11  make cook
+day 7 06:41  put 2.2 paste on the floor
+day 7 06:42  take 2.2 paste from the floor
+day 7 06:43  take 0.5 waste from the floor
+day 7 06:44  walk to (16, 1), 1 min
+day 7 06:45  rest in bed 480 min x2
+day 7 22:45  consume water
+day 7 22:48  relieve oneself on the floor
+day 7 22:53  put 4 water on the floor
+```
+
+The station on day 8:
+
+```
+day 8
+########################################
+#@L#@L#@L#@L#BL#BL#BL#BL#BL#@L#BL#BL####
+#..#..#..#..#..#..#..#..#..#..#..#..####
+#..#..#..#..#..#..#..#..#..#..#..#..####
+#..#..#..#..#..#..#..#..#..#..#..#..####
+#D##D##D##D##D##D##D##D##D##D##D##D#####
+#......................................#
+#......................................#
+####D##########D###########D#######D####
+#........#............#.........#......#
+#.5.O.O..#.E.G.R.M.W.F#.H.H.H.H.#B@@B..#
+#........#............#.........#......#
+#.......6#............#.........#BBBB..#
+#........#............#.........#......#
+#.2@A2..*#.........4..#.T.T.....#......#
+#........#............#.........#......#
+#.......L#............#.........#......#
+#........#............#.........#......#
+#.......L#............#.........#......#
+#........#............#.........#......#
+#.......L#............#.........#......#
+#........#.SSSSSS.....#.........#......#
+#........#............#.........#......#
+########################################
+S  solar_panel
+E  electrolyser
+G  generator
+H  hydroponics
+T  stem_cell_farm
+P  paste_dispenser
+R  recycler
+M  mining_probe
+W  workbench
+F  fabricator
+B  bed
+A  seat
+O  toilet
+L  shelf
+@  one agent, 2-9  several on one tile, #  wall, .  floor, D  door
+```
+
+Some of what the story shows is the brain at its weakest: goods put on the floor and taken straight back, because the estimate of a move worth nothing comes out a little above nothing.
 
 ## Test
 
@@ -50,6 +134,49 @@ cargo test --release -- --ignored   # adds the 50-year run, a few minutes
 Use `--release`: the acceptance tests simulate several years and are very slow otherwise.
 
 ## Measured
+
+### Stage 2: the station
+
+On the development machine, `scenarios/station.toml`, 40 agents with readable brains, seed 1:
+
+| Simulated | Wall clock | Alive at the end |
+| --- | --- | --- |
+| 1 year, seeds 1 / 2 / 3 | 15 s / 18 s / 14 s | 0 of 40 (all dead within about 25 days) |
+| 9 days, all 40 alive | 2.7 s | 40 of 40 |
+
+The yearly times are short only because everyone is dead within a month.
+A station with 40 living agents costs about 0.3 s per simulated day, so about 110 s per year.
+
+**The station does not survive yet.** What the traces showed, in the order it was found and fixed:
+
+1. The brain could not foresee anything the world does over time: the air being breathed, machines venting into it, food spoiling in hand, a fouled room.
+   So no agent could see that feeding the electrolyser keeps the air, and agents relieved themselves on the floor freely.
+   The forecast now does all four, from what the observation shows (the air, how many breathe, the floor of the room).
+2. A plan was measured against idling for its whole length.
+   Since unmet needs weigh by their emptiness squared, a day of rest looked ten times better per minute than one rest, and agents slept through thirst and through the air running out.
+   Each step is now measured against idling for that step, both when searching and when a routine learns what it earned.
+3. With those fixed, agents feed the electrolyser every day, but it stood still because its hydrogen tank (40 units) was full; the tank now holds 400.
+   On seeds 1 and 2 nobody died of the air any more; on seed 3, 21 of 40 still did.
+4. The engine locked owned objects, so agents without property could not use a farm or take from a private shelf.
+   The spec says the engine records ownership but does not protect it: owning a thing and being able to reach it are different.
+   Now anyone present can use or take from any object; ownership is kept for later stages to act on (noticing, scruples, retaliation, locks).
+   Since then nobody dies of the air on seeds 1 to 3.
+
+What kills them now is thirst, and rooms fouled by waste and bodies (reported as an unknown cause).
+Water is the next shortage: the drinking, the farms and now the air all draw on it, and the ice from the probe and the water from the recycler do not keep up.
+Balancing the station's water is tuning for the owner.
+
+Agents still rest about 94% of the time.
+Part of it is the plan's floor rest (0.06 an hour, so about 17 hours of rest a day without a bed, and there are 20 beds for 40 agents).
+
+Five defects of the brain were found by tracing deaths and are fixed, each with a test:
+- the forecast expected machines to produce from inputs short of one whole run;
+- eating food one needs now counted as spending reserves, which outweighed starving;
+- goods in hand counted as if used without the relief pressure using them builds;
+- the forecast did not see what time does (above, 1);
+- long plans were favoured by their length (above, 2).
+
+### Stage 1: the harness
 
 On the development machine, 20 agents with readable brains, seed 1:
 
@@ -69,12 +196,15 @@ With random brains all 20 agents are dead within the first year.
 | `crates/core/src/units.rs` | Exact quantities, time, IDs |
 | `crates/core/src/data.rs` | Loading and checking the three data files |
 | `crates/core/src/needs.rs` | Need levels and health |
-| `crates/core/src/world.rs` | Agents, sources and the goods ledger |
+| `crates/core/src/world.rs` | Agents, sources, the station's objects, floors and air, and the goods ledger |
+| `crates/core/src/station.rs` | The tile grid: rooms, doors, paths and legs |
+| `crates/core/src/object.rs` | Object types from the catalogue, and the objects placed in the station |
+| `crates/core/src/infrastructure.rs` | The tick: machines, the power grid, wear, breathing, spoilage, fouling |
 | `crates/core/src/action.rs` | The primitive actions: what is possible and what each does |
 | `crates/core/src/brain/mod.rs` | The brain socket and the brains that fit it |
-| `crates/core/src/brain/valuation.rs` | How an agent values its situation and its goods |
-| `crates/core/src/brain/model.rs` | What a brain expects an action to do |
+| `crates/core/src/brain/valuation.rs` | How an agent values its situation and its goods, including what goods can become |
+| `crates/core/src/brain/model.rs` | What a brain expects an action to do, walks and machines included |
 | `crates/core/src/brain/readable.rs` | The first brain: short search, routines, habit, experimenting |
-| `crates/core/src/sim.rs` | The run loop, saving and loading |
+| `crates/core/src/sim.rs` | The run loop (agents' wake-ups, walking leg by leg, infrastructure ticks), saving and loading |
 | `crates/core/src/event.rs`, `summary.rs` | Events, the decision log and run totals |
 | `crates/cli` | The `colony` command |

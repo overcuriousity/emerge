@@ -21,7 +21,16 @@ pub struct Needs {
 
 impl Needs {
     pub fn new(cat: &Catalogue, start_fill: f64, at: Minutes) -> Needs {
-        let fill = cat.needs.iter().map(|n| if n.kind == NeedKind::Drain { start_fill } else { 0.0 }).collect();
+        let fill = cat
+            .needs
+            .iter()
+            .map(|n| match n.kind {
+                NeedKind::Drain | NeedKind::Pressure => start_fill,
+                // The world sets it from the air.
+                NeedKind::Ambient => 1.0,
+                NeedKind::Reserve => 0.0,
+            })
+            .collect();
         Needs { fill, health: 1.0, stress: 0.0, at }
     }
 
@@ -29,18 +38,30 @@ impl Needs {
     /// `resting`), and health falls for exactly the time each need spent empty.
     /// While resting, health recovers if no need that costs health is empty at the end.
     pub fn advance(&mut self, cat: &Catalogue, s: &Settings, to: Minutes, resting: bool) {
+        self.advance_walking(cat, s, to, resting, false);
+    }
+
+    /// As [`Needs::advance`]; while `walking`, each need drains by its `walk_drain_factor` times faster.
+    pub fn advance_walking(&mut self, cat: &Catalogue, s: &Settings, to: Minutes, resting: bool, walking: bool) {
         if to <= self.at {
             return;
         }
         let days = (to.0 - self.at.0) as f64 / DAY as f64;
-        let mut harmful_need_empty = false;
+        // An empty ambient need (the air) harms too, though the tick does the harm.
+        let mut harmful_need_empty = cat
+            .needs
+            .iter()
+            .zip(&self.fill)
+            .any(|(def, fill)| def.kind == NeedKind::Ambient && *fill <= 0.0 && def.health_loss_per_day_when_empty > 0.0);
         let health_before = self.health;
         for (def, fill) in cat.needs.iter().zip(self.fill.iter_mut()) {
-            if def.kind != NeedKind::Drain {
+            // A pressure need does not change by itself but costs health while empty.
+            if !matches!(def.kind, NeedKind::Drain | NeedKind::Pressure) {
                 continue;
             }
             let gain = if resting { def.rest_fill_per_hour * 24.0 } else { 0.0 };
-            let rate = gain - def.drain_per_day;
+            let drain = if walking { def.drain_per_day * def.walk_drain_factor } else { def.drain_per_day };
+            let rate = gain - drain;
             let empty_days = if rate < 0.0 {
                 let days_until_empty = *fill / -rate;
                 if days_until_empty < days {
@@ -65,7 +86,8 @@ impl Needs {
         let lost = (health_before - self.health).max(0.0);
         let faded = if s.stress_half_life_minutes > 0.0 { self.stress * 0.5f64.powf(days * DAY as f64 / s.stress_half_life_minutes) } else { 0.0 };
         self.stress = (faded + lost * s.stress_per_health_lost).clamp(0.0, 1.0);
-        if resting && !harmful_need_empty {
+        // Rest heals the living, never the dead: health that reached 0 stays there.
+        if resting && !harmful_need_empty && health_before > 0.0 && self.health > 0.0 {
             self.health += s.health_recovery_per_day * days;
         }
         self.health = self.health.clamp(0.0, 1.0);
@@ -86,7 +108,7 @@ impl Needs {
         cat.needs
             .iter()
             .zip(&self.fill)
-            .position(|(def, fill)| def.kind == NeedKind::Drain && *fill <= 0.0 && def.health_loss_per_day_when_empty > 0.0)
+            .position(|(def, fill)| def.kind != NeedKind::Reserve && *fill <= 0.0 && def.health_loss_per_day_when_empty > 0.0)
             .map(|i| NeedId(i as u16))
     }
 }

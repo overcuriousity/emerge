@@ -11,6 +11,7 @@ use crate::brain::readable::ReadableBrain;
 use crate::brain::{AnyBrain, Brain, BrainKind, Choice, Observation, RandomBrain, observe};
 use crate::data::{Catalogue, Scenario, Settings};
 use crate::event::{DecisionRecord, Event, EventKind, Sink};
+use crate::station::Pos;
 use crate::units::{AgentId, Minutes};
 use crate::world::{SimRng, World};
 
@@ -25,7 +26,24 @@ struct Course {
     done: Vec<Action>,
     /// What the brain saw when it made the choice.
     before: Option<Observation>,
+    /// The legs of a walk still to finish; the first is under way.
+    #[serde(default)]
+    legs: Vec<Vec<Pos>>,
+    /// When the walk began, and how many of its tiles are behind the agent.
+    #[serde(default)]
+    walk_start: Minutes,
+    #[serde(default)]
+    walked: usize,
+    /// The action waiting at the end of the walk; none for a move chosen for its own sake.
+    #[serde(default)]
+    waiting: Option<Action>,
+    /// What the agent saw before each step of the choice so far, the first being `before`.
+    #[serde(default)]
+    states: Vec<Observation>,
 }
+
+/// The wake-ups of the infrastructure carry this in place of an agent.
+pub const INFRASTRUCTURE: AgentId = AgentId(u32::MAX);
 
 /// (wake time, seeded tie-breaker, agent), smallest first.
 type Wake = Reverse<(Minutes, u64, AgentId)>;
@@ -51,10 +69,23 @@ impl Simulation {
                 BrainKind::Readable => AnyBrain::Readable(Box::new(ReadableBrain::new(&world.catalogue, &world.settings))),
             })
             .collect();
+        let mut brains = brains;
+        for (i, brain) in brains.iter_mut().enumerate() {
+            if let AnyBrain::Readable(b) = brain {
+                let known: Vec<crate::data::RoutineDef> = scenario.routines.iter().filter(|r| r.agents.as_ref().is_none_or(|list| list.contains(&(i as u32)))).cloned().collect();
+                if !known.is_empty() {
+                    b.seed(&known, &observe(&world, AgentId(i as u32)));
+                }
+            }
+        }
         let courses = vec![Course::default(); world.agents.len()];
         let mut queue = BinaryHeap::with_capacity(world.agents.len());
         for agent in &world.agents {
             queue.push(Reverse((Minutes(0), rng.random::<u64>(), agent.id)));
+        }
+        // A world without objects has no infrastructure, and its history stays as in stage 1.
+        if !world.objects.is_empty() {
+            queue.push(Reverse((Minutes(0), rng.random::<u64>(), INFRASTRUCTURE)));
         }
         Simulation { world, brains, courses, rng, queue }
     }
@@ -81,12 +112,38 @@ impl Simulation {
             }
             self.queue.pop();
             self.world.now = at;
+            if id == INFRASTRUCTURE {
+                for e in crate::infrastructure::tick(&mut self.world, at, &mut self.rng) {
+                    sink.event(&Event { at, agent: INFRASTRUCTURE, kind: EventKind::Infra(e) });
+                }
+                let wake = Minutes(at.0.saturating_add(self.world.settings.infrastructure_tick_minutes.max(1) as u64));
+                self.queue.push(Reverse((wake, self.rng.random::<u64>(), INFRASTRUCTURE)));
+                continue;
+            }
             let i = id.index();
 
+            // What the agent arrived to do, if it just finished a walk.
+            let mut arrived_for = None;
             if let Some(action) = self.courses[i].current.take() {
-                let outcome = action::finish(&mut self.world, id, &action, at, &mut self.rng);
-                self.courses[i].done.push(action);
-                sink.event(&Event { at, agent: id, kind: EventKind::Finished(action, outcome) });
+                if self.courses[i].legs.is_empty() {
+                    let outcome = action::finish(&mut self.world, id, &action, at, &mut self.rng);
+                    self.courses[i].done.push(action);
+                    sink.event(&Event { at, agent: id, kind: EventKind::Finished(action, outcome) });
+                } else {
+                    let still_walking = self.finish_leg(id, at, sink);
+                    if still_walking && !self.world.agents[i].needs.is_dead() {
+                        self.courses[i].current = Some(action);
+                        self.schedule_leg(id);
+                        continue;
+                    }
+                    if !still_walking {
+                        sink.event(&Event { at, agent: id, kind: EventKind::Finished(action, action::Outcome::Done) });
+                        match self.courses[i].waiting.take() {
+                            Some(waiting) => arrived_for = Some(waiting),
+                            None => self.courses[i].done.push(action),
+                        }
+                    }
+                }
             }
 
             if self.world.agents[i].needs.is_dead() {
@@ -94,20 +151,95 @@ impl Simulation {
                 let agent = &mut self.world.agents[i];
                 agent.alive = false;
                 agent.died_of = cause;
+                self.courses[i].legs.clear();
+                self.world.bury(id);
                 sink.event(&Event { at, agent: id, kind: EventKind::Died { cause } });
                 continue;
             }
 
-            let next = self.next_action(id, sink);
-            let takes = action::start(&mut self.world, id, &next);
-            sink.event(&Event { at, agent: id, kind: EventKind::Started(next) });
-            self.courses[i].current = Some(next);
-            let wake = Minutes(at.0.saturating_add(takes.0.max(1)));
-            self.queue.push(Reverse((wake, self.rng.random::<u64>(), id)));
+            let next = match arrived_for {
+                Some(waiting) if action::is_legal(&self.world, id, &waiting) => waiting,
+                Some(waiting) => {
+                    // The thing it came for is gone or taken: the plan is cut short like any illegal step.
+                    self.courses[i].rest.insert(0, waiting);
+                    self.next_action(id, sink)
+                }
+                None => self.next_action(id, sink),
+            };
+            self.begin(id, next, at, sink);
         }
         if self.world.now < end {
             self.world.now = end;
         }
+    }
+
+    /// Starts an action, walking to its place first if that is elsewhere.
+    fn begin(&mut self, id: AgentId, next: Action, at: Minutes, sink: &mut dyn Sink) {
+        let i = id.index();
+        let here = self.world.agents[i].pos;
+        let walk_to = action::place_of(&self.world, id, &next).filter(|p| *p != here);
+        if let Some(to) = walk_to
+            && let Some(legs) = self.world.station.legs(here, to).filter(|l| !l.is_empty())
+        {
+            let course = &mut self.courses[i];
+            course.legs = legs;
+            course.walk_start = at;
+            course.walked = 0;
+            course.waiting = if matches!(next, Action::Move { .. }) { None } else { Some(next) };
+            course.current = Some(Action::Move { to });
+            sink.event(&Event { at, agent: id, kind: EventKind::Started(Action::Move { to }) });
+            self.schedule_leg(id);
+            return;
+        }
+        let takes = action::start(&mut self.world, id, &next);
+        sink.event(&Event { at, agent: id, kind: EventKind::Started(next) });
+        self.courses[i].current = Some(next);
+        let wake = Minutes(at.0.saturating_add(takes.0.max(1)));
+        self.queue.push(Reverse((wake, self.rng.random::<u64>(), id)));
+    }
+
+    /// Queues the end of the leg under way. Legs are timed from the start of the walk, so a whole
+    /// walk takes exactly `walk_minutes` of its length.
+    fn schedule_leg(&mut self, id: AgentId) {
+        let course = &self.courses[id.index()];
+        let tiles = course.walked + course.legs.first().map_or(0, Vec::len);
+        let wake = Minutes(course.walk_start.0.saturating_add(action::walk_minutes(tiles, &self.world.settings)));
+        self.queue.push(Reverse((wake, self.rng.random::<u64>(), id)));
+    }
+
+    /// Ends the leg under way: needs drain as for walking, the agent stands at the leg's end and
+    /// enters its room. Returns whether legs remain.
+    fn finish_leg(&mut self, id: AgentId, at: Minutes, sink: &mut dyn Sink) -> bool {
+        let i = id.index();
+        let leg = self.courses[i].legs.remove(0);
+        self.courses[i].walked += leg.len();
+        let World { agents, catalogue, settings, station, .. } = &mut self.world;
+        let agent = &mut agents[i];
+        agent.needs.advance_walking(catalogue, settings, at, false, true);
+        if let Some(&end) = leg.last() {
+            agent.pos = end;
+            if let Some(room) = station.room_at(end) {
+                if agent.room != Some(room) {
+                    sink.event(&Event { at, agent: id, kind: EventKind::Entered { room } });
+                }
+                agent.room = Some(room);
+            }
+        }
+        !self.courses[i].legs.is_empty()
+    }
+
+    /// The tile the agent is on at `at`: along the leg under way by its progress, otherwise where it stands.
+    pub fn position_at(&self, a: AgentId, at: Minutes) -> Pos {
+        let agent = &self.world.agents[a.index()];
+        let course = &self.courses[a.index()];
+        let Some(leg) = course.legs.first() else { return agent.pos };
+        let s = &self.world.settings;
+        let begun = course.walk_start.0 + action::walk_minutes(course.walked, s);
+        let ends = course.walk_start.0 + action::walk_minutes(course.walked + leg.len(), s);
+        let elapsed = at.0.saturating_sub(begun);
+        let length = ends.saturating_sub(begun);
+        let k = if length == 0 { leg.len() } else { ((elapsed as u128 * leg.len() as u128) / length as u128).min(leg.len() as u128) as usize };
+        if k == 0 { agent.pos } else { leg[k - 1] }
     }
 
     /// The next step of the agent's plan, or a fresh decision when the plan is over or blocked.
@@ -121,13 +253,19 @@ impl Simulation {
             };
             if carry_on && action::is_legal(&self.world, id, &next) {
                 self.courses[i].rest.remove(0);
+                self.courses[i].states.push(observation);
                 return next;
             }
         }
 
         let course = std::mem::take(&mut self.courses[i]);
-        if let Some(before) = &course.before {
-            self.brains[i].feedback(before, &observation, &course.done, course.rest.is_empty());
+        if course.before.is_some() {
+            let mut states = course.states;
+            if states.is_empty() {
+                states.extend(course.before.clone());
+            }
+            states.push(observation.clone());
+            self.brains[i].feedback_steps(&states, &course.done, course.rest.is_empty());
         }
 
         let candidates = action::candidates(&self.world, id);
@@ -135,7 +273,7 @@ impl Simulation {
         let mut plan = usable_plan(&choice, &candidates, &self.world, id);
         sink.decision(&DecisionRecord { observation: observation.clone(), candidates, choice });
         let first = plan.remove(0);
-        self.courses[i] = Course { current: None, rest: plan, done: Vec::new(), before: Some(observation) };
+        self.courses[i] = Course { current: None, rest: plan, done: Vec::new(), before: Some(observation.clone()), states: vec![observation], ..Course::default() };
         first
     }
 
@@ -170,7 +308,32 @@ impl Simulation {
         if w.sources.iter().enumerate().any(|(i, s)| s.id.0 as usize != i || s.good.index() >= goods) {
             return bad("a source does not match the catalogue");
         }
-        if sim.queue.iter().any(|Reverse((_, _, id))| id.index() >= n) {
+        let rooms = w.station.rooms.len();
+        let room_ok = |r: Option<crate::station::RoomId>| r.is_none_or(|r| r.index() < rooms);
+        let agent_ok = |a: Option<AgentId>| a.is_none_or(|a| a.index() < n);
+        if w.station.tiles.len() != w.station.width as usize * w.station.height as usize
+            || w.station.rooms.iter().enumerate().any(|(i, r)| r.id.index() != i || !agent_ok(r.owner))
+        {
+            return bad("the station map does not fit together");
+        }
+        if w.agents.iter().any(|a| !room_ok(a.room)) {
+            return bad("an agent is in a room that does not exist");
+        }
+        if w.breath_remainder.len() != needs || w.floor.len() != rooms || w.floor.iter().any(|f| f.len() != goods) || w.air.len() != goods {
+            return bad("the floors or the air do not match the station and the catalogue");
+        }
+        for (i, o) in w.objects.iter().enumerate() {
+            if o.id.index() != i
+                || o.kind.index() >= w.catalogue.objects.len()
+                || [&o.inputs, &o.outputs, &o.stored].iter().any(|v| v.len() != goods)
+                || !room_ok(o.room)
+                || !agent_ok(o.owner)
+                || o.users.iter().any(|u| u.index() >= n)
+            {
+                return bad("an object does not match the catalogue or the station");
+            }
+        }
+        if sim.queue.iter().any(|Reverse((_, _, id))| id.index() >= n && *id != INFRASTRUCTURE) {
             return bad("the wake-up queue names an agent that does not exist");
         }
         for brain in &sim.brains {

@@ -4,7 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::units::{GoodId, NeedId, Qty, RecipeId};
+use crate::object::{ObjectTypeDef, ProcessDef};
+use crate::station::{Pos, Station};
+use crate::units::{GoodId, NeedId, ObjectTypeId, Qty, RecipeId};
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
 pub enum DataError {
@@ -68,6 +70,20 @@ pub struct Settings {
     pub survival_level: u8,
     pub stress_half_life_minutes: f64,
     pub stress_per_health_lost: f64,
+    pub walk_minutes_per_tile: f64,
+    pub put_minutes: u32,
+    pub take_minutes: u32,
+    pub handle_units: f64,
+    pub objects_per_type_seen: usize,
+    pub infrastructure_tick_minutes: u32,
+    pub operate_minutes: u32,
+    pub repair_minutes: u32,
+    pub repair_step: f64,
+    pub ambient_buffer_days: f64,
+    pub relieve_minutes: u32,
+    pub foul_health_per_day: f64,
+    pub chain_discount: f64,
+    pub chain_max_steps: usize,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -106,6 +122,12 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("consume_max_units", s.consume_max_units),
         ("stress_half_life_minutes", s.stress_half_life_minutes),
         ("stress_per_health_lost", s.stress_per_health_lost),
+        ("walk_minutes_per_tile", s.walk_minutes_per_tile),
+        ("handle_units", s.handle_units),
+        ("repair_step", s.repair_step),
+        ("ambient_buffer_days", s.ambient_buffer_days),
+        ("foul_health_per_day", s.foul_health_per_day),
+        ("chain_discount", s.chain_discount),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
@@ -114,7 +136,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         }
     }
     // Every action must take at least one minute, or time would not advance.
-    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes)];
+    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes), ("put_minutes", s.put_minutes), ("take_minutes", s.take_minutes), ("infrastructure_tick_minutes", s.infrastructure_tick_minutes), ("operate_minutes", s.operate_minutes), ("repair_minutes", s.repair_minutes), ("relieve_minutes", s.relieve_minutes)];
     for (name, value) in durations {
         if value == 0 {
             return Err(invalid(F, name, "must be at least 1"));
@@ -149,6 +171,10 @@ pub enum NeedKind {
     Drain,
     /// Computed from what the agent holds: days of supply against a target.
     Reserve,
+    /// The same for everyone: how much of a good the station air holds against what all breathe.
+    Ambient,
+    /// Falls as other needs are met and is refilled by relieving oneself, which makes a good.
+    Pressure,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -164,6 +190,26 @@ pub struct NeedDef {
     pub felt_below: f64,
     /// How far stress mutes the need: 0 not at all, 1 completely at full stress.
     pub stress_damping: f64,
+    /// How many times faster the need drains while walking.
+    #[serde(default = "one")]
+    pub walk_drain_factor: f64,
+    /// Ambient: the good in the air, and how much of it each living agent uses per day.
+    #[serde(default)]
+    pub good: Option<GoodId>,
+    #[serde(default)]
+    pub per_agent_per_day: Qty,
+    /// Pressure: the good relieving makes, how much per full need, which needs feed it and how fast.
+    #[serde(default)]
+    pub produces: Option<GoodId>,
+    #[serde(default)]
+    pub per_fill: Qty,
+    #[serde(default)]
+    pub fed_by: Vec<NeedId>,
+    #[serde(default)]
+    pub pressure_per_fill: f64,
+    /// Waste lying in the room drags this need down.
+    #[serde(default)]
+    pub fouled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -174,6 +220,14 @@ pub struct GoodDef {
     pub minutes_per_unit: f64,
     /// Fill added to a need per whole unit consumed.
     pub effects: Vec<(NeedId, f64)>,
+    /// What it turns into as it decays, and the share that does so per day.
+    #[serde(default)]
+    pub spoils_into: Option<GoodId>,
+    #[serde(default)]
+    pub spoil_per_day: f64,
+    /// How badly a unit lying on the floor fouls the room.
+    #[serde(default)]
+    pub fouls: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -182,6 +236,12 @@ pub struct RecipeDef {
     pub minutes: u32,
     pub inputs: Vec<(GoodId, Qty)>,
     pub outputs: Vec<(GoodId, Qty)>,
+    /// The kind of object the recipe is made at; none for anywhere.
+    #[serde(default)]
+    pub at: Option<ObjectTypeId>,
+    /// Power it needs; above 0 it can only be made while the grid is up.
+    #[serde(default)]
+    pub power: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -189,9 +249,17 @@ pub struct Catalogue {
     pub needs: Vec<NeedDef>,
     pub goods: Vec<GoodDef>,
     pub recipes: Vec<RecipeDef>,
+    #[serde(default)]
+    pub objects: Vec<ObjectTypeDef>,
+    /// What a body leaves on the floor where an agent dies, besides what it carried.
+    #[serde(default)]
+    pub body: Vec<(GoodId, Qty)>,
 }
 
 impl Catalogue {
+    pub fn object(&self, key: &str) -> Option<ObjectTypeId> {
+        self.objects.iter().position(|o| o.key == key).map(|i| ObjectTypeId(i as u16))
+    }
     pub fn good(&self, key: &str) -> Option<GoodId> {
         self.goods.iter().position(|g| g.key == key).map(|i| GoodId(i as u16))
     }
@@ -212,6 +280,54 @@ struct RawCatalogue {
     good: Vec<RawGood>,
     #[serde(default)]
     recipe: Vec<RawRecipe>,
+    #[serde(default)]
+    object: Vec<RawObject>,
+    #[serde(default)]
+    body: Vec<RawAmount>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawObject {
+    key: String,
+    #[serde(default)]
+    process: Vec<RawProcess>,
+    #[serde(default)]
+    input_cap: f64,
+    #[serde(default)]
+    output_cap: f64,
+    #[serde(default)]
+    storage: f64,
+    #[serde(default)]
+    need_effects: Vec<RawEffect>,
+    #[serde(default)]
+    accepts: Vec<String>,
+    #[serde(default)]
+    users: u32,
+    #[serde(default)]
+    wear_per_day: f64,
+    #[serde(default)]
+    repair: Vec<RawAmount>,
+    #[serde(default)]
+    vents_to_air: Vec<String>,
+    #[serde(default)]
+    draws_from_air: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProcess {
+    minutes: u32,
+    #[serde(default)]
+    power: f64,
+    #[serde(default)]
+    inputs: Vec<RawAmount>,
+    #[serde(default)]
+    outputs: Vec<RawAmount>,
+    #[serde(default)]
+    damage_chance: f64,
+    #[serde(default)]
+    damage: f64,
 }
 
 #[derive(Deserialize)]
@@ -232,6 +348,20 @@ struct RawNeed {
     felt_below: f64,
     #[serde(default)]
     stress_damping: f64,
+    #[serde(default = "one")]
+    walk_drain_factor: f64,
+    good: Option<String>,
+    #[serde(default)]
+    per_agent_per_day: f64,
+    produces: Option<String>,
+    #[serde(default)]
+    per_fill: f64,
+    #[serde(default)]
+    fed_by: Vec<String>,
+    #[serde(default)]
+    pressure_per_fill: f64,
+    #[serde(default)]
+    fouled: bool,
 }
 
 fn one() -> f64 {
@@ -247,6 +377,11 @@ struct RawGood {
     minutes_per_unit: f64,
     #[serde(default)]
     effects: Vec<RawEffect>,
+    spoils_into: Option<String>,
+    #[serde(default)]
+    spoil_per_day: f64,
+    #[serde(default)]
+    fouls: f64,
 }
 
 #[derive(Deserialize)]
@@ -265,6 +400,9 @@ struct RawRecipe {
     inputs: Vec<RawAmount>,
     #[serde(default)]
     outputs: Vec<RawAmount>,
+    at: Option<String>,
+    #[serde(default)]
+    power: f64,
 }
 
 #[derive(Deserialize)]
@@ -298,9 +436,11 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         let kind = match n.kind.as_str() {
             "drain" => NeedKind::Drain,
             "reserve" => NeedKind::Reserve,
+            "ambient" => NeedKind::Ambient,
+            "pressure" => NeedKind::Pressure,
             other => return Err(invalid(F, entry, format!("unknown kind \"{other}\""))),
         };
-        if ![n.drain_per_day, n.health_loss_per_day_when_empty, n.rest_fill_per_hour, n.target_days].into_iter().all(ok_rate) {
+        if ![n.drain_per_day, n.health_loss_per_day_when_empty, n.rest_fill_per_hour, n.target_days, n.walk_drain_factor, n.per_agent_per_day, n.per_fill, n.pressure_per_fill].into_iter().all(ok_rate) {
             return Err(invalid(F, entry, "rates must be non-negative numbers"));
         }
         if !(n.felt_below > 0.0 && n.felt_below <= 1.0) || !(0.0..=1.0).contains(&n.stress_damping) {
@@ -319,9 +459,18 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             target_days: n.target_days,
             felt_below: n.felt_below,
             stress_damping: n.stress_damping,
+            walk_drain_factor: n.walk_drain_factor,
+            good: None,
+            per_agent_per_day: Qty::from_f64(n.per_agent_per_day),
+            produces: None,
+            per_fill: Qty::from_f64(n.per_fill),
+            fed_by: Vec::new(),
+            pressure_per_fill: n.pressure_per_fill,
+            fouled: n.fouled,
         });
     }
-    let need_id = |key: &str| needs.iter().position(|n| n.key == key).map(|i| NeedId(i as u16));
+    let need_keys: Vec<String> = needs.iter().map(|n| n.key.clone()).collect();
+    let need_id = |key: &str| need_keys.iter().position(|k| k == key).map(|i| NeedId(i as u16));
 
     let mut goods = Vec::with_capacity(raw.good.len());
     for g in &raw.good {
@@ -329,8 +478,8 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         if goods.iter().any(|d: &GoodDef| d.key == g.key) {
             return Err(invalid(F, entry, "duplicate key"));
         }
-        if !ok_rate(g.weight) || !ok_rate(g.minutes_per_unit) {
-            return Err(invalid(F, entry, "weight and minutes_per_unit must be non-negative numbers"));
+        if ![g.weight, g.minutes_per_unit, g.spoil_per_day, g.fouls].into_iter().all(ok_rate) {
+            return Err(invalid(F, entry, "weight, minutes_per_unit, spoil_per_day and fouls must be non-negative numbers"));
         }
         let mut effects = Vec::with_capacity(g.effects.len());
         for e in &g.effects {
@@ -340,9 +489,50 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             }
             effects.push((id, e.fill));
         }
-        goods.push(GoodDef { key: g.key.clone(), weight: g.weight, minutes_per_unit: g.minutes_per_unit, effects });
+        goods.push(GoodDef { key: g.key.clone(), weight: g.weight, minutes_per_unit: g.minutes_per_unit, effects, spoils_into: None, spoil_per_day: g.spoil_per_day, fouls: g.fouls });
     }
-    let good_id = |key: &str| goods.iter().position(|g| g.key == key).map(|i| GoodId(i as u16));
+    let good_keys: Vec<String> = goods.iter().map(|g| g.key.clone()).collect();
+    let good_id = |key: &str| good_keys.iter().position(|k| k == key).map(|i| GoodId(i as u16));
+
+    // Second pass: what refers to goods or to other needs, now that all are known.
+    let mut spoils = Vec::with_capacity(raw.good.len());
+    for g in &raw.good {
+        let entry = format!("good {}", g.key);
+        let into = match &g.spoils_into {
+            Some(key) => Some(good_id(key).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: key.clone() })?),
+            None => None,
+        };
+        if into.is_some_and(|i| good_keys[i.index()] == g.key) {
+            return Err(invalid(F, entry, "cannot spoil into itself"));
+        }
+        spoils.push(into);
+    }
+    for (def, into) in goods.iter_mut().zip(spoils) {
+        def.spoils_into = into;
+    }
+    for (i, n) in raw.need.iter().enumerate() {
+        let entry = format!("need {}", n.key);
+        let lookup = |key: &Option<String>| -> Result<Option<GoodId>, DataError> {
+            match key {
+                Some(k) => good_id(k).map(Some).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: k.clone() }),
+                None => Ok(None),
+            }
+        };
+        let (good, produces) = (lookup(&n.good)?, lookup(&n.produces)?);
+        let mut fed_by = Vec::with_capacity(n.fed_by.len());
+        for key in &n.fed_by {
+            fed_by.push(need_id(key).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: key.clone() })?);
+        }
+        match needs[i].kind {
+            NeedKind::Ambient if good.is_none() => return Err(invalid(F, entry, "an ambient need names the good in the air")),
+            NeedKind::Pressure if produces.is_none() => return Err(invalid(F, entry, "a pressure need names the good it produces")),
+            _ => {}
+        }
+        let def = &mut needs[i];
+        def.good = good;
+        def.produces = produces;
+        def.fed_by = fed_by;
+    }
 
     let mut recipes = Vec::with_capacity(raw.recipe.len());
     for r in &raw.recipe {
@@ -353,31 +543,97 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         if r.minutes == 0 {
             return Err(invalid(F, entry, "minutes must be at least 1"));
         }
-        let resolve = |amounts: &[RawAmount]| -> Result<Vec<(GoodId, Qty)>, DataError> {
-            amounts
-                .iter()
-                .map(|a| {
-                    let id = good_id(&a.good).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: a.good.clone() })?;
-                    if !a.qty.is_finite() || a.qty <= 0.0 {
-                        return Err(invalid(F, entry.clone(), "qty must be above 0"));
-                    }
-                    Ok((id, Qty::from_f64(a.qty)))
-                })
-                .collect()
-        };
-        let inputs = resolve(&r.inputs)?;
-        let outputs = resolve(&r.outputs)?;
-        for side in [&inputs, &outputs] {
-            let mut goods: Vec<GoodId> = side.iter().map(|(g, _)| *g).collect();
-            goods.sort();
-            if goods.windows(2).any(|pair| pair[0] == pair[1]) {
-                return Err(invalid(F, entry, "lists the same good twice on one side; give it once with the total"));
-            }
+        let inputs = resolve_amounts(F, &entry, &r.inputs, &goods)?;
+        let outputs = resolve_amounts(F, &entry, &r.outputs, &goods)?;
+        if !ok_rate(r.power) {
+            return Err(invalid(F, entry, "power must be a non-negative number"));
         }
-        recipes.push(RecipeDef { key: r.key.clone(), minutes: r.minutes, inputs, outputs });
+        recipes.push(RecipeDef { key: r.key.clone(), minutes: r.minutes, inputs, outputs, at: None, power: r.power });
     }
 
-    Ok(Catalogue { needs, goods, recipes })
+    let mut objects: Vec<ObjectTypeDef> = Vec::with_capacity(raw.object.len());
+    for o in &raw.object {
+        let entry = format!("object {}", o.key);
+        if objects.iter().any(|d| d.key == o.key) {
+            return Err(invalid(F, entry, "duplicate key"));
+        }
+        if ![o.input_cap, o.output_cap, o.storage, o.wear_per_day].into_iter().all(ok_rate) {
+            return Err(invalid(F, entry, "input_cap, output_cap, storage and wear_per_day must be non-negative numbers"));
+        }
+        let mut processes = Vec::with_capacity(o.process.len());
+        for p in &o.process {
+            if p.minutes == 0 {
+                return Err(invalid(F, entry, "a process needs minutes of at least 1"));
+            }
+            if !p.power.is_finite() || !(0.0..=1.0).contains(&p.damage_chance) || !(0.0..=1.0).contains(&p.damage) {
+                return Err(invalid(F, entry, "power must be a number, damage_chance and damage between 0 and 1"));
+            }
+            processes.push(ProcessDef {
+                inputs: resolve_amounts(F, &entry, &p.inputs, &goods)?,
+                outputs: resolve_amounts(F, &entry, &p.outputs, &goods)?,
+                minutes: p.minutes,
+                power: p.power,
+                damage_chance: p.damage_chance,
+                damage: p.damage,
+            });
+        }
+        let mut need_effects = Vec::with_capacity(o.need_effects.len());
+        for e in &o.need_effects {
+            let id = need_id(&e.need).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: e.need.clone() })?;
+            if !ok_rate(e.fill) {
+                return Err(invalid(F, entry, "fill must be a non-negative number"));
+            }
+            need_effects.push((id, e.fill));
+        }
+        let keys = |list: &[String]| -> Result<Vec<GoodId>, DataError> {
+            list.iter().map(|k| good_id(k).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: k.clone() })).collect()
+        };
+        objects.push(ObjectTypeDef {
+            key: o.key.clone(),
+            processes,
+            input_cap: Qty::from_f64(o.input_cap),
+            output_cap: Qty::from_f64(o.output_cap),
+            storage: Qty::from_f64(o.storage),
+            need_effects,
+            accepts: keys(&o.accepts)?,
+            users: o.users,
+            wear_per_day: o.wear_per_day,
+            repair: resolve_amounts(F, &entry, &o.repair, &goods)?,
+            vents_to_air: keys(&o.vents_to_air)?,
+            draws_from_air: keys(&o.draws_from_air)?,
+        });
+    }
+    if objects.len() > u16::MAX as usize {
+        return Err(invalid(F, "object", "too many object types"));
+    }
+    for (r, def) in raw.recipe.iter().zip(recipes.iter_mut()) {
+        if let Some(key) = &r.at {
+            let id = objects.iter().position(|o| o.key == *key).map(|i| ObjectTypeId(i as u16));
+            def.at = Some(id.ok_or_else(|| DataError::UnknownKey { file: F, entry: format!("recipe {}", r.key), key: key.clone() })?);
+        }
+    }
+
+    let body = resolve_amounts(F, "body", &raw.body, &goods)?;
+    Ok(Catalogue { needs, goods, recipes, objects, body })
+}
+
+/// Resolves a list of amounts to IDs: every good known, every quantity above 0, no good twice.
+fn resolve_amounts(file: &'static str, entry: &str, amounts: &[RawAmount], goods: &[GoodDef]) -> Result<Vec<(GoodId, Qty)>, DataError> {
+    let mut out = Vec::with_capacity(amounts.len());
+    for a in amounts {
+        let id = goods.iter().position(|g| g.key == a.good).map(|i| GoodId(i as u16));
+        let id = id.ok_or_else(|| DataError::UnknownKey { file, entry: entry.to_string(), key: a.good.clone() })?;
+        if !a.qty.is_finite() || a.qty <= 0.0 {
+            return Err(invalid(file, entry, "qty must be above 0"));
+        }
+        out.push((id, Qty::from_f64(a.qty)));
+    }
+    let mut ids: Vec<GoodId> = out.iter().map(|(g, _)| *g).collect();
+    ids.sort();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(invalid(file, entry, "lists the same good twice on one side; give it once with the total"));
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- scenario
@@ -399,11 +655,151 @@ pub struct Scenario {
     pub endowment: Vec<(GoodId, Qty)>,
     pub sources: Vec<SourceDef>,
     pub known_recipes: Vec<RecipeId>,
+    /// The station map; empty for a world without space.
+    #[serde(default)]
+    pub map: String,
+    #[serde(default)]
+    pub objects: Vec<ObjectPlacement>,
+    #[serde(default)]
+    pub rooms: Vec<RoomSetup>,
+    /// What the station air holds at the start.
+    #[serde(default)]
+    pub air: Vec<(GoodId, Qty)>,
+    /// Agent `i` starts at `agent_start[i % len]`; empty means `Pos { x: 0, y: 0 }`.
+    #[serde(default)]
+    pub agent_start: Vec<Pos>,
+    /// Routines the founders know from the start.
+    #[serde(default)]
+    pub routines: Vec<RoutineDef>,
+}
+
+/// A routine given by the scenario. Its steps name kinds of object; each agent binds them to the
+/// nearest of each kind when the simulation starts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoutineDef {
+    /// The agents who know it, by index; none for all.
+    pub agents: Option<Vec<u32>>,
+    /// The gain per minute an agent expects of it before trying it.
+    pub prior_rate: f64,
+    pub steps: Vec<StepDef>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StepDef {
+    GatherFrom { kind: ObjectTypeId, good: GoodId },
+    Consume { good: GoodId },
+    Put { good: GoodId, into: Option<ObjectTypeId> },
+    Take { good: GoodId, from: Option<ObjectTypeId> },
+    RestAt { kind: ObjectTypeId, minutes: u32 },
+    Rest { minutes: u32 },
+    Craft { recipe: RecipeId },
+    Relieve { at: Option<ObjectTypeId> },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRoutine {
+    agents: RawAgents,
+    prior_rate: f64,
+    steps: Vec<RawStep>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawAgents {
+    All(String),
+    Some(Vec<u32>),
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawStep {
+    gather_from: Option<String>,
+    good: Option<String>,
+    consume: Option<String>,
+    put: Option<String>,
+    into: Option<String>,
+    take: Option<String>,
+    from: Option<String>,
+    rest_at: Option<String>,
+    rest: Option<u32>,
+    minutes: Option<u32>,
+    craft: Option<String>,
+    /// The kind of object to relieve oneself at, or "" for on the spot.
+    relieve: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObjectPlacement {
+    pub kind: ObjectTypeId,
+    pub pos: Pos,
+    /// Index of the owning agent.
+    pub owner: Option<u32>,
+    pub on: bool,
+    pub inputs: Vec<(GoodId, Qty)>,
+    pub outputs: Vec<(GoodId, Qty)>,
+    pub stored: Vec<(GoodId, Qty)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoomSetup {
+    /// Any floor tile of the room.
+    pub at: Pos,
+    pub owner: Option<u32>,
+}
+
+impl Scenario {
+    /// The station the map describes. The map was checked when the scenario was parsed.
+    pub fn station(&self) -> Result<Station, DataError> {
+        if self.map.trim().is_empty() { Ok(Station::default()) } else { Station::parse(&self.map) }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPlacement {
+    kind: String,
+    pos: Pos,
+    owner: Option<u32>,
+    #[serde(default = "yes")]
+    on: bool,
+    #[serde(default)]
+    inputs: Vec<RawAmount>,
+    #[serde(default)]
+    outputs: Vec<RawAmount>,
+    #[serde(default)]
+    stored: Vec<RawAmount>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRoomSetup {
+    at: Pos,
+    owner: Option<u32>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawScenario {
+    /// The catalogue file the scenario is written for. Read by the command line, not by the core.
+    #[allow(dead_code)]
+    catalogue: Option<String>,
+    #[serde(default)]
+    map: String,
+    #[serde(default)]
+    object: Vec<RawPlacement>,
+    #[serde(default)]
+    room: Vec<RawRoomSetup>,
+    #[serde(default)]
+    air: Vec<RawAmount>,
+    #[serde(default)]
+    agent_start: Vec<Pos>,
+    #[serde(default)]
+    routine: Vec<RawRoutine>,
     agents: u32,
     start_fill: f64,
     #[serde(default)]
@@ -422,6 +818,12 @@ struct RawSource {
     cap: f64,
     start: f64,
     owner: Option<u32>,
+}
+
+/// The catalogue file a scenario names, if it names one and is valid TOML.
+pub fn scenario_catalogue(text: &str) -> Option<String> {
+    let value: toml::Table = toml::from_str(text).ok()?;
+    value.get("catalogue")?.as_str().map(str::to_string)
 }
 
 pub fn parse_scenario(text: &str, cat: &Catalogue) -> Result<Scenario, DataError> {
@@ -469,5 +871,133 @@ pub fn parse_scenario(text: &str, cat: &Catalogue) -> Result<Scenario, DataError
         });
     }
 
-    Ok(Scenario { agents: raw.agents, start_fill: raw.start_fill, endowment, sources, known_recipes })
+    let mut sc = Scenario {
+        agents: raw.agents,
+        start_fill: raw.start_fill,
+        endowment,
+        sources,
+        known_recipes,
+        map: raw.map.clone(),
+        objects: Vec::new(),
+        rooms: Vec::new(),
+        air: Vec::new(),
+        agent_start: raw.agent_start.clone(),
+        routines: Vec::new(),
+    };
+    let station = sc.station()?;
+    let has_map = !station.rooms.is_empty();
+    let on_floor = |p: Pos| station.room_at(p).is_some();
+    let owner_ok = |entry: &str, owner: Option<u32>| match owner {
+        Some(o) if o >= raw.agents => Err(invalid(F, entry, format!("owner {o} is not an agent (there are {})", raw.agents))),
+        _ => Ok(()),
+    };
+    let amounts = |entry: &str, list: &[RawAmount]| -> Result<Vec<(GoodId, Qty)>, DataError> {
+        list.iter()
+            .map(|a| {
+                if !ok_rate(a.qty) {
+                    return Err(invalid(F, entry, "qty must be a non-negative number"));
+                }
+                Ok((good(entry, &a.good)?, Qty::from_f64(a.qty)))
+            })
+            .collect()
+    };
+    if has_map && sc.agent_start.is_empty() {
+        return Err(invalid(F, "agent_start", "a scenario with a map needs at least one start position"));
+    }
+    for p in &sc.agent_start {
+        if has_map && !on_floor(*p) {
+            return Err(invalid(F, "agent_start", format!("({}, {}) is not floor", p.x, p.y)));
+        }
+    }
+    for (i, r) in raw.room.iter().enumerate() {
+        let entry = format!("room {i}");
+        if !on_floor(r.at) {
+            return Err(invalid(F, entry, format!("({}, {}) is not floor", r.at.x, r.at.y)));
+        }
+        owner_ok(&entry, r.owner)?;
+        sc.rooms.push(RoomSetup { at: r.at, owner: r.owner });
+    }
+    for (i, o) in raw.object.iter().enumerate() {
+        let entry = format!("object {i} ({})", o.kind);
+        let kind = cat.object(&o.kind).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: o.kind.clone() })?;
+        if !on_floor(o.pos) {
+            return Err(invalid(F, entry, format!("({}, {}) is not floor", o.pos.x, o.pos.y)));
+        }
+        if sc.objects.iter().any(|p: &ObjectPlacement| p.pos == o.pos) {
+            return Err(invalid(F, entry, format!("another object already stands at ({}, {})", o.pos.x, o.pos.y)));
+        }
+        owner_ok(&entry, o.owner)?;
+        sc.objects.push(ObjectPlacement {
+            kind,
+            pos: o.pos,
+            owner: o.owner,
+            on: o.on,
+            inputs: amounts(&entry, &o.inputs)?,
+            outputs: amounts(&entry, &o.outputs)?,
+            stored: amounts(&entry, &o.stored)?,
+        });
+    }
+    if sc.objects.len() > u32::MAX as usize {
+        return Err(invalid(F, "object", "too many objects"));
+    }
+    sc.air = amounts("air", &raw.air)?;
+    for (i, r) in raw.routine.iter().enumerate() {
+        let entry = format!("routine {i}");
+        let agents = match &r.agents {
+            RawAgents::All(word) if word == "all" => None,
+            RawAgents::All(word) => return Err(invalid(F, entry, format!("agents is \"all\" or a list of indices, not \"{word}\""))),
+            RawAgents::Some(list) => {
+                if let Some(bad) = list.iter().find(|a| **a >= raw.agents) {
+                    return Err(invalid(F, entry, format!("agent {bad} does not exist (there are {})", raw.agents)));
+                }
+                Some(list.clone())
+            }
+        };
+        if !r.prior_rate.is_finite() || r.steps.is_empty() {
+            return Err(invalid(F, entry, "needs a finite prior_rate and at least one step"));
+        }
+        let mut steps = Vec::with_capacity(r.steps.len());
+        for st in &r.steps {
+            steps.push(step(cat, &entry, st)?);
+        }
+        sc.routines.push(RoutineDef { agents, prior_rate: r.prior_rate, steps });
+    }
+    Ok(sc)
+}
+
+fn step(cat: &Catalogue, entry: &str, st: &RawStep) -> Result<StepDef, DataError> {
+    const F: &str = "scenario";
+    let unknown = |key: &str| DataError::UnknownKey { file: F, entry: entry.to_string(), key: key.to_string() };
+    let good = |key: &Option<String>| -> Result<GoodId, DataError> {
+        let key = key.as_deref().ok_or_else(|| invalid(F, entry, "a step needs its good"))?;
+        cat.good(key).ok_or_else(|| unknown(key))
+    };
+    let kind = |key: &str| cat.object(key).ok_or_else(|| unknown(key));
+    let maybe_kind = |key: &Option<String>| -> Result<Option<ObjectTypeId>, DataError> {
+        match key.as_deref() {
+            None | Some("") => Ok(None),
+            Some(k) => kind(k).map(Some),
+        }
+    };
+    let actions = [st.gather_from.is_some(), st.consume.is_some(), st.put.is_some(), st.take.is_some(), st.rest_at.is_some(), st.rest.is_some(), st.craft.is_some(), st.relieve.is_some()];
+    if actions.iter().filter(|a| **a).count() != 1 {
+        return Err(invalid(F, entry, "each step names exactly one action"));
+    }
+    Ok(if let Some(k) = &st.gather_from {
+        StepDef::GatherFrom { kind: kind(k)?, good: good(&st.good)? }
+    } else if st.consume.is_some() {
+        StepDef::Consume { good: good(&st.consume)? }
+    } else if st.put.is_some() {
+        StepDef::Put { good: good(&st.put)?, into: maybe_kind(&st.into)? }
+    } else if st.take.is_some() {
+        StepDef::Take { good: good(&st.take)?, from: maybe_kind(&st.from)? }
+    } else if let Some(k) = &st.rest_at {
+        StepDef::RestAt { kind: kind(k)?, minutes: st.minutes.ok_or_else(|| invalid(F, entry, "rest_at needs minutes"))? }
+    } else if let Some(minutes) = st.rest {
+        StepDef::Rest { minutes }
+    } else if let Some(k) = &st.craft {
+        StepDef::Craft { recipe: cat.recipe(k).ok_or_else(|| unknown(k))? }
+    } else {
+        StepDef::Relieve { at: maybe_kind(&st.relieve)? }
+    })
 }

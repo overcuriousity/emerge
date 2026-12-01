@@ -12,15 +12,22 @@ use crate::sim::Simulation;
 use crate::units::{AgentId, Minutes, NeedId};
 
 /// The order of `Summary::minutes_by_action`.
-pub const ACTION_NAMES: [&str; 5] = ["gather", "craft", "consume", "rest", "wait"];
+pub const ACTION_NAMES: [&str; SLOTS] = ["gather", "craft", "consume", "rest", "wait", "walk", "put", "take", "operate", "repair", "relieve"];
+const SLOTS: usize = 11;
 
 fn action_slot(action: &Action) -> usize {
     match action {
-        Action::Gather { .. } => 0,
+        Action::Gather { .. } | Action::GatherFrom { .. } => 0,
         Action::Craft { .. } => 1,
         Action::Consume { .. } => 2,
-        Action::Rest { .. } => 3,
+        Action::Rest { .. } | Action::RestAt { .. } => 3,
         Action::Wait { .. } => 4,
+        Action::Move { .. } => 5,
+        Action::Put { .. } => 6,
+        Action::Take { .. } => 7,
+        Action::Operate { .. } => 8,
+        Action::Repair { .. } => 9,
+        Action::Relieve { .. } => 10,
     }
 }
 
@@ -31,7 +38,7 @@ pub struct Summary {
     pub hash: u64,
     pub decisions: u64,
     /// Minutes spent per kind of action, in the order of `ACTION_NAMES`.
-    pub minutes_by_action: [u64; 5],
+    pub minutes_by_action: [u64; SLOTS],
     pub deaths: Vec<(AgentId, Minutes, Option<NeedId>)>,
     #[serde(skip)]
     started: BTreeMap<AgentId, Minutes>,
@@ -39,7 +46,7 @@ pub struct Summary {
 
 impl Default for Summary {
     fn default() -> Self {
-        Summary { events: 0, hash: HashSink::default().hash, decisions: 0, minutes_by_action: [0; 5], deaths: Vec::new(), started: BTreeMap::new() }
+        Summary { events: 0, hash: HashSink::default().hash, decisions: 0, minutes_by_action: [0; SLOTS], deaths: Vec::new(), started: BTreeMap::new() }
     }
 }
 
@@ -59,6 +66,7 @@ impl Sink for Summary {
                 }
             }
             EventKind::Died { cause } => self.deaths.push((e.agent, e.at, *cause)),
+            EventKind::Entered { .. } | EventKind::Infra(_) => {}
         }
     }
 
@@ -69,10 +77,10 @@ impl Sink for Summary {
 
 impl Summary {
     /// The share of all acted time spent on each kind of action. All zero before anything finished.
-    pub fn action_shares(&self) -> [f64; 5] {
+    pub fn action_shares(&self) -> [f64; SLOTS] {
         let total: u64 = self.minutes_by_action.iter().sum();
         if total == 0 {
-            return [0.0; 5];
+            return [0.0; SLOTS];
         }
         self.minutes_by_action.map(|m| m as f64 / total as f64)
     }

@@ -61,3 +61,28 @@ survival_level = 1
 # Added with stress; off in the frozen fixture.
 stress_half_life_minutes = 60.0
 stress_per_health_lost = 0.0
+
+# Stage 2: the station.
+# Minutes to walk one tile (a tile is a metre): 84 tiles take a minute.
+walk_minutes_per_tile = 0.012
+# Minutes to put a good down or take it up, and the most moved at once by a put, a take or a gather from an object.
+put_minutes = 1
+take_minutes = 1
+handle_units = 4.0
+# How many objects of each type an agent knows of: the nearest it may use.
+objects_per_type_seen = 2
+# Machines, the grid and the air advance together every this many minutes.
+infrastructure_tick_minutes = 10
+operate_minutes = 1
+repair_minutes = 60
+# Condition restored by one repair, 0 to 1.
+repair_step = 0.25
+# An ambient need is full while the air holds this many days of what everyone breathes.
+ambient_buffer_days = 2.0
+relieve_minutes = 5
+# Health lost per day per unit of foulness in the room (goods on the floor times their fouls).
+foul_health_per_day = 0.01
+# Goods that do nothing themselves count as what they can be turned into, by recipes known and
+# machines seen, at this share per step, for at most this many steps.
+chain_discount = 0.8
+chain_max_steps = 4
