@@ -70,3 +70,14 @@ pub fn object_of(w: &World, key: &str) -> ObjectId {
 pub fn at(x: u16, y: u16) -> Pos {
     Pos { x, y }
 }
+
+/// The shipped station: settings, its catalogue and the founders scenario. Acceptance tests only.
+pub const SHIPPED_STATION_CATALOGUE: &str = include_str!("../../../../data/station-catalogue.toml");
+pub const SHIPPED_STATION: &str = include_str!("../../../../scenarios/station.toml");
+
+pub fn build_shipped_station(seed: u64, brain: BrainKind) -> Simulation {
+    let settings = parse_settings(SHIPPED_SETTINGS).unwrap();
+    let catalogue = parse_catalogue(SHIPPED_STATION_CATALOGUE).unwrap();
+    let scenario = parse_scenario(SHIPPED_STATION, &catalogue).unwrap();
+    Simulation::new(settings, catalogue, &scenario, seed, brain)
+}

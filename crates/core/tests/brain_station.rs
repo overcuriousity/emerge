@@ -248,3 +248,34 @@ fn a_starving_agent_eats_the_food_it_holds() {
     let best = &search(&o, &candidates(&wo, AgentId(0)), &w.catalogue, &w.settings, &mut SimRng::seed_from_u64(1))[0];
     assert_eq!(best.actions[0], eat, "{best:?}");
 }
+
+#[test]
+fn goods_in_hand_count_with_the_pressure_using_them_would_build() {
+    // Found tracing a death: an agent with water and food at 0 held both and rested for a day,
+    // because goods in hand counted as if used without the relief they would cost, while using
+    // them paid that cost in full.
+    let w = with_chain(&[], |cat, _, s| {
+        let water = cat.good("water").unwrap();
+        cat.goods[water.index()].effects[0].1 = 1.0;
+        let plants = cat.good("plants").unwrap();
+        cat.goods[plants.index()].effects[0].1 = 0.5;
+        s.consume_max_units = 8.0;
+    });
+    let cat = &w.catalogue;
+    let (water, plants) = (good(cat, "water"), good(cat, "plants"));
+    let mut o = observe(&w, AgentId(0));
+    o.traits.iq = 115.0;
+    for (k, v) in [("water", 0.0), ("food", 0.0), ("relief", 0.5)] {
+        o.needs[cat.need(k).unwrap().index()] = v;
+    }
+    o.holdings[water.index()] = Qty::units(4);
+    o.holdings[plants.index()] = Qty::units(4);
+    let mut f = o.clone();
+    for a in [Action::Relieve { at: None }, Action::Consume { good: water }, Action::Consume { good: plants }] {
+        f = forecast(&f, &a, cat, &w.settings);
+    }
+    let rate = colony_core::brain::readable::rate_between(&o, &f, cat, &w.settings);
+    assert!(rate > 0.05, "relieving, drinking and eating must pay well: {rate}");
+    let best = &search(&o, &candidates(&w, AgentId(0)), cat, &w.settings, &mut SimRng::seed_from_u64(1))[0];
+    assert!(!matches!(best.actions[0], Action::Rest { .. } | Action::RestAt { .. }), "{best:?}");
+}

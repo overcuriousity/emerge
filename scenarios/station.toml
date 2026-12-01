@@ -1,0 +1,446 @@
+# The founders: 40 agents in a small station (spec section 11, "founders who know how to survive").
+# Agents 0-11 own a private room each with a bed and a shelf; agents 0-5 also own the farm machines.
+# The other 28 own nothing: they sleep in the dormitory or on the floor and eat paste.
+# Machines in the works, the commons and the dormitory belong to nobody.
+catalogue = "data/station-catalogue.toml"
+
+agents = 40
+start_fill = 0.8
+known_recipes = ["cook", "melt", "make_parts", "make_electronic_parts"]
+endowment = [{ good = "water", qty = 2.0 }, { good = "plants", qty = 2.0 }]
+air = [{ good = "oxygen", qty = 40.0 }]
+# Owners start in their rooms, everyone else in the hallway.
+agent_start = [{ x = 1, y = 2 }, { x = 4, y = 2 }, { x = 7, y = 2 }, { x = 10, y = 2 }, { x = 13, y = 2 }, { x = 16, y = 2 }, { x = 19, y = 2 }, { x = 22, y = 2 }, { x = 25, y = 2 }, { x = 28, y = 2 }, { x = 31, y = 2 }, { x = 34, y = 2 }, { x = 1, y = 6 }, { x = 2, y = 7 }, { x = 3, y = 6 }, { x = 4, y = 7 }, { x = 5, y = 6 }, { x = 6, y = 7 }, { x = 7, y = 6 }, { x = 8, y = 7 }, { x = 9, y = 6 }, { x = 10, y = 7 }, { x = 11, y = 6 }, { x = 12, y = 7 }, { x = 13, y = 6 }, { x = 14, y = 7 }, { x = 15, y = 6 }, { x = 16, y = 7 }, { x = 17, y = 6 }, { x = 18, y = 7 }, { x = 19, y = 6 }, { x = 20, y = 7 }, { x = 21, y = 6 }, { x = 22, y = 7 }, { x = 23, y = 6 }, { x = 24, y = 7 }, { x = 25, y = 6 }, { x = 26, y = 7 }, { x = 27, y = 6 }, { x = 28, y = 7 }]
+map = '''
+########################################
+#..#..#..#..#..#..#..#..#..#..#..#..####
+#..#..#..#..#..#..#..#..#..#..#..#..####
+#..#..#..#..#..#..#..#..#..#..#..#..####
+#..#..#..#..#..#..#..#..#..#..#..#..####
+#D##D##D##D##D##D##D##D##D##D##D##D#####
+#......................................#
+#......................................#
+####D##########D###########D#######D####
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+#........#............#.........#......#
+########################################
+'''
+
+[[room]]
+at = { x = 1, y = 2 }
+owner = 0
+
+[[room]]
+at = { x = 4, y = 2 }
+owner = 1
+
+[[room]]
+at = { x = 7, y = 2 }
+owner = 2
+
+[[room]]
+at = { x = 10, y = 2 }
+owner = 3
+
+[[room]]
+at = { x = 13, y = 2 }
+owner = 4
+
+[[room]]
+at = { x = 16, y = 2 }
+owner = 5
+
+[[room]]
+at = { x = 19, y = 2 }
+owner = 6
+
+[[room]]
+at = { x = 22, y = 2 }
+owner = 7
+
+[[room]]
+at = { x = 25, y = 2 }
+owner = 8
+
+[[room]]
+at = { x = 28, y = 2 }
+owner = 9
+
+[[room]]
+at = { x = 31, y = 2 }
+owner = 10
+
+[[room]]
+at = { x = 34, y = 2 }
+owner = 11
+
+[[object]]
+kind = "bed"
+pos = { x = 1, y = 1 }
+owner = 0
+
+[[object]]
+kind = "shelf"
+pos = { x = 2, y = 1 }
+owner = 0
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 4, y = 1 }
+owner = 1
+
+[[object]]
+kind = "shelf"
+pos = { x = 5, y = 1 }
+owner = 1
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 7, y = 1 }
+owner = 2
+
+[[object]]
+kind = "shelf"
+pos = { x = 8, y = 1 }
+owner = 2
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 10, y = 1 }
+owner = 3
+
+[[object]]
+kind = "shelf"
+pos = { x = 11, y = 1 }
+owner = 3
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 13, y = 1 }
+owner = 4
+
+[[object]]
+kind = "shelf"
+pos = { x = 14, y = 1 }
+owner = 4
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 16, y = 1 }
+owner = 5
+
+[[object]]
+kind = "shelf"
+pos = { x = 17, y = 1 }
+owner = 5
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 19, y = 1 }
+owner = 6
+
+[[object]]
+kind = "shelf"
+pos = { x = 20, y = 1 }
+owner = 6
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 22, y = 1 }
+owner = 7
+
+[[object]]
+kind = "shelf"
+pos = { x = 23, y = 1 }
+owner = 7
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 25, y = 1 }
+owner = 8
+
+[[object]]
+kind = "shelf"
+pos = { x = 26, y = 1 }
+owner = 8
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 28, y = 1 }
+owner = 9
+
+[[object]]
+kind = "shelf"
+pos = { x = 29, y = 1 }
+owner = 9
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 31, y = 1 }
+owner = 10
+
+[[object]]
+kind = "shelf"
+pos = { x = 32, y = 1 }
+owner = 10
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 34, y = 1 }
+owner = 11
+
+[[object]]
+kind = "shelf"
+pos = { x = 35, y = 1 }
+owner = 11
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+
+[[object]]
+kind = "paste_dispenser"
+pos = { x = 2, y = 10 }
+inputs = [{ good = "waste", qty = 600.0 }]
+
+[[object]]
+kind = "toilet"
+pos = { x = 4, y = 10 }
+
+[[object]]
+kind = "toilet"
+pos = { x = 6, y = 10 }
+
+[[object]]
+kind = "seat"
+pos = { x = 2, y = 14 }
+
+[[object]]
+kind = "seat"
+pos = { x = 3, y = 14 }
+
+[[object]]
+kind = "seat"
+pos = { x = 4, y = 14 }
+
+[[object]]
+kind = "seat"
+pos = { x = 5, y = 14 }
+
+[[object]]
+kind = "shelf"
+pos = { x = 8, y = 12 }
+stored = [{ good = "water", qty = 200.0 }]
+
+[[object]]
+kind = "shelf"
+pos = { x = 8, y = 14 }
+stored = [{ good = "water", qty = 200.0 }]
+
+[[object]]
+kind = "shelf"
+pos = { x = 8, y = 16 }
+stored = [{ good = "plants", qty = 100.0 }]
+
+[[object]]
+kind = "shelf"
+pos = { x = 8, y = 18 }
+stored = [{ good = "water", qty = 200.0 }]
+
+[[object]]
+kind = "shelf"
+pos = { x = 8, y = 20 }
+stored = [{ good = "water", qty = 200.0 }]
+
+[[object]]
+kind = "solar_panel"
+pos = { x = 11, y = 21 }
+
+[[object]]
+kind = "solar_panel"
+pos = { x = 12, y = 21 }
+
+[[object]]
+kind = "solar_panel"
+pos = { x = 13, y = 21 }
+
+[[object]]
+kind = "solar_panel"
+pos = { x = 14, y = 21 }
+
+[[object]]
+kind = "solar_panel"
+pos = { x = 15, y = 21 }
+
+[[object]]
+kind = "solar_panel"
+pos = { x = 16, y = 21 }
+
+[[object]]
+kind = "electrolyser"
+pos = { x = 11, y = 10 }
+inputs = [{ good = "water", qty = 20.0 }]
+
+[[object]]
+kind = "generator"
+pos = { x = 13, y = 10 }
+on = false
+
+[[object]]
+kind = "recycler"
+pos = { x = 15, y = 10 }
+inputs = [{ good = "waste", qty = 20.0 }]
+
+[[object]]
+kind = "mining_probe"
+pos = { x = 17, y = 10 }
+inputs = [{ good = "hydrogen", qty = 20.0 }]
+
+[[object]]
+kind = "workbench"
+pos = { x = 19, y = 10 }
+
+[[object]]
+kind = "fabricator"
+pos = { x = 21, y = 10 }
+
+[[object]]
+kind = "shelf"
+pos = { x = 19, y = 14 }
+stored = [{ good = "parts", qty = 10.0 }]
+
+[[object]]
+kind = "hydroponics"
+pos = { x = 24, y = 10 }
+owner = 0
+inputs = [{ good = "water", qty = 10.0 }, { good = "nutrients", qty = 5.0 }]
+
+[[object]]
+kind = "hydroponics"
+pos = { x = 26, y = 10 }
+owner = 1
+inputs = [{ good = "water", qty = 10.0 }, { good = "nutrients", qty = 5.0 }]
+
+[[object]]
+kind = "hydroponics"
+pos = { x = 28, y = 10 }
+owner = 2
+inputs = [{ good = "water", qty = 10.0 }, { good = "nutrients", qty = 5.0 }]
+
+[[object]]
+kind = "hydroponics"
+pos = { x = 30, y = 10 }
+owner = 3
+inputs = [{ good = "water", qty = 10.0 }, { good = "nutrients", qty = 5.0 }]
+
+[[object]]
+kind = "stem_cell_farm"
+pos = { x = 24, y = 14 }
+owner = 4
+inputs = [{ good = "water", qty = 10.0 }, { good = "nutrients", qty = 5.0 }]
+
+[[object]]
+kind = "stem_cell_farm"
+pos = { x = 26, y = 14 }
+owner = 5
+inputs = [{ good = "water", qty = 10.0 }, { good = "nutrients", qty = 5.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 33, y = 10 }
+
+[[object]]
+kind = "bed"
+pos = { x = 34, y = 10 }
+
+[[object]]
+kind = "bed"
+pos = { x = 35, y = 10 }
+
+[[object]]
+kind = "bed"
+pos = { x = 36, y = 10 }
+
+[[object]]
+kind = "bed"
+pos = { x = 33, y = 12 }
+
+[[object]]
+kind = "bed"
+pos = { x = 34, y = 12 }
+
+[[object]]
+kind = "bed"
+pos = { x = 35, y = 12 }
+
+[[object]]
+kind = "bed"
+pos = { x = 36, y = 12 }
+
+# Drink from a shelf.
+[[routine]]
+agents = "all"
+prior_rate = 0.01
+steps = [{ take = "water", from = "shelf" }, { consume = "water" }]
+
+# Eat from a shelf.
+[[routine]]
+agents = "all"
+prior_rate = 0.01
+steps = [{ take = "plants", from = "shelf" }, { consume = "plants" }]
+
+# Drink recycled water.
+[[routine]]
+agents = "all"
+prior_rate = 0.01
+steps = [{ gather_from = "recycler", good = "water" }, { consume = "water" }]
+
+# Eat paste: relieve, feed the waste to the dispenser, eat what it makes.
+[[routine]]
+agents = "all"
+prior_rate = 0.01
+steps = [{ relieve = "toilet" }, { gather_from = "toilet", good = "waste" }, { put = "waste", into = "paste_dispenser" }, { gather_from = "paste_dispenser", good = "paste" }, { consume = "paste" }]
+
+# Sleep in a bed.
+[[routine]]
+agents = "all"
+prior_rate = 0.01
+steps = [{ rest_at = "bed", minutes = 480 }]
+
+# Tend the farm.
+[[routine]]
+agents = [0, 1, 2, 3]
+prior_rate = 0.01
+steps = [{ put = "water", into = "hydroponics" }, { put = "nutrients", into = "hydroponics" }, { gather_from = "hydroponics", good = "plants" }, { consume = "plants" }]
+
+# Tend the stem-cell farm.
+[[routine]]
+agents = [4, 5]
+prior_rate = 0.01
+steps = [{ put = "water", into = "stem_cell_farm" }, { put = "nutrients", into = "stem_cell_farm" }, { gather_from = "stem_cell_farm", good = "meat" }, { consume = "meat" }]
+
+# Fetch ice and melt it.
+[[routine]]
+agents = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+prior_rate = 0.01
+steps = [{ gather_from = "mining_probe", good = "ice" }, { craft = "melt" }, { consume = "water" }]

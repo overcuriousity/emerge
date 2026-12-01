@@ -94,6 +94,13 @@ pub fn standing_units(needs: &[f64], units: &[f64], stress: f64, cat: &Catalogue
             *f = (*f + fill * held).min(1.0);
         }
     }
+    // Using them would also build the pressure that eating and drinking build.
+    for (p, def) in cat.needs.iter().enumerate() {
+        if def.kind == crate::data::NeedKind::Pressure {
+            let fed: f64 = def.fed_by.iter().map(|n| (if_all_used[n.index()] - needs[n.index()]).max(0.0)).sum();
+            if_all_used[p] = (if_all_used[p] - fed * def.pressure_per_fill).clamp(0.0, 1.0);
+        }
+    }
     -now + s.held_value_share * (now - dissatisfaction_under(&if_all_used, stress, cat, s))
 }
 
