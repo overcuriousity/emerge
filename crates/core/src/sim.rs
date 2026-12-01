@@ -1,0 +1,162 @@
+//! The run loop: a queue of wake-up times, so that time jumps from one finished action to the next.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use rand::{RngExt, SeedableRng};
+use serde::{Deserialize, Serialize};
+
+use crate::action::{self, Action};
+use crate::brain::{AnyBrain, Brain, BrainKind, Choice, Observation, RandomBrain, observe};
+use crate::data::{Catalogue, Scenario, Settings};
+use crate::event::{DecisionRecord, Event, EventKind, Sink};
+use crate::units::{AgentId, Minutes};
+use crate::world::{SimRng, World};
+
+/// Where one agent stands in carrying out its last choice.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Course {
+    /// The action in progress.
+    current: Option<Action>,
+    /// What is left of the plan after `current`, next first.
+    rest: Vec<Action>,
+    /// What has been finished of this choice so far.
+    done: Vec<Action>,
+    /// What the brain saw when it made the choice.
+    before: Option<Observation>,
+}
+
+/// (wake time, seeded tie-breaker, agent), smallest first.
+type Wake = Reverse<(Minutes, u64, AgentId)>;
+
+#[derive(Serialize, Deserialize)]
+pub struct Simulation {
+    pub world: World,
+    brains: Vec<AnyBrain>,
+    courses: Vec<Course>,
+    rng: SimRng,
+    queue: BinaryHeap<Wake>,
+}
+
+impl Simulation {
+    pub fn new(settings: Settings, catalogue: Catalogue, scenario: &Scenario, seed: u64, brain: BrainKind) -> Simulation {
+        let mut rng = SimRng::seed_from_u64(seed);
+        let world = World::new(settings, catalogue, scenario, &mut rng);
+        let brains: Vec<AnyBrain> = world
+            .agents
+            .iter()
+            .map(|_| match brain {
+                BrainKind::Random => AnyBrain::Random(RandomBrain),
+            })
+            .collect();
+        let courses = vec![Course::default(); world.agents.len()];
+        let mut queue = BinaryHeap::with_capacity(world.agents.len());
+        for agent in &world.agents {
+            queue.push(Reverse((Minutes(0), rng.random::<u64>(), agent.id)));
+        }
+        Simulation { world, brains, courses, rng, queue }
+    }
+
+    /// Replaces one agent's brain, for transplanting a saved brain or for experiments.
+    pub fn set_brain(&mut self, agent: AgentId, brain: AnyBrain) {
+        self.brains[agent.index()] = brain;
+    }
+
+    pub fn brain(&self, agent: AgentId) -> &AnyBrain {
+        &self.brains[agent.index()]
+    }
+
+    pub fn alive(&self) -> usize {
+        self.world.agents.iter().filter(|a| a.alive).count()
+    }
+
+    /// Runs every wake-up due at or before `end`. An action still in progress then stays in
+    /// progress, and a later call continues it.
+    pub fn run_until(&mut self, end: Minutes, sink: &mut dyn Sink) {
+        while let Some(Reverse((at, _, id))) = self.queue.peek().copied() {
+            if at > end {
+                break;
+            }
+            self.queue.pop();
+            self.world.now = at;
+            let i = id.index();
+
+            if let Some(action) = self.courses[i].current.take() {
+                let outcome = action::finish(&mut self.world, id, &action, at, &mut self.rng);
+                self.courses[i].done.push(action);
+                sink.event(&Event { at, agent: id, kind: EventKind::Finished(action, outcome) });
+            }
+
+            if self.world.agents[i].needs.is_dead() {
+                let cause = self.world.agents[i].needs.first_empty(&self.world.catalogue);
+                let agent = &mut self.world.agents[i];
+                agent.alive = false;
+                agent.died_of = cause;
+                sink.event(&Event { at, agent: id, kind: EventKind::Died { cause } });
+                continue;
+            }
+
+            let next = self.next_action(id, sink);
+            action::start(&mut self.world, id, &next);
+            sink.event(&Event { at, agent: id, kind: EventKind::Started(next) });
+            self.courses[i].current = Some(next);
+            let wake = Minutes(at.0.saturating_add(action::duration(&self.world, &next).0.max(1)));
+            self.queue.push(Reverse((wake, self.rng.random::<u64>(), id)));
+        }
+        if self.world.now < end {
+            self.world.now = end;
+        }
+    }
+
+    /// The next step of the agent's plan, or a fresh decision when the plan is over or blocked.
+    fn next_action(&mut self, id: AgentId, sink: &mut dyn Sink) -> Action {
+        let i = id.index();
+        if let Some(next) = self.courses[i].rest.first().copied() {
+            if action::is_legal(&self.world, id, &next) {
+                self.courses[i].rest.remove(0);
+                return next;
+            }
+        }
+
+        let observation = observe(&self.world, id);
+        let course = std::mem::take(&mut self.courses[i]);
+        if let Some(before) = &course.before {
+            self.brains[i].feedback(before, &observation, &course.done, course.rest.is_empty());
+        }
+
+        let candidates = action::candidates(&self.world, id);
+        let choice = self.brains[i].decide(&observation, &candidates, &mut self.rng);
+        let mut plan = usable_plan(&choice, &candidates, &self.world, id);
+        sink.decision(&DecisionRecord { observation: observation.clone(), candidates, choice });
+        let first = plan.remove(0);
+        self.courses[i] = Course { current: None, rest: plan, done: Vec::new(), before: Some(observation) };
+        first
+    }
+
+    pub fn save(&self) -> Vec<u8> {
+        // The state holds only plain data, which always serialises.
+        serde_json::to_vec(self).expect("simulation state serialises")
+    }
+
+    pub fn load(bytes: &[u8]) -> Result<Simulation, serde_json::Error> {
+        serde_json::from_slice(bytes)
+    }
+}
+
+/// A brain's answer as a non-empty list of actions whose first is legal.
+/// Anything unusable becomes the last candidate, which is always the wait.
+fn usable_plan(choice: &Choice, candidates: &[Action], w: &World, a: AgentId) -> Vec<Action> {
+    let fallback = || vec![*candidates.last().expect("candidates are never empty")];
+    match choice {
+        Choice::Act(i) => candidates.get(*i).map_or_else(fallback, |c| vec![*c]),
+        Choice::Plan(actions) => match actions.first() {
+            Some(first) if action::is_legal(w, a, first) => actions.clone(),
+            _ => fallback(),
+        },
+    }
+}
+
+/// Turns a brain's answer into the action to start; anything unusable becomes the wait.
+pub fn sanitise(choice: &Choice, candidates: &[Action], w: &World, a: AgentId) -> Action {
+    usable_plan(choice, candidates, w, a)[0]
+}

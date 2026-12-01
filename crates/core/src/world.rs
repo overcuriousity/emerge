@@ -169,6 +169,15 @@ impl World {
         self.ledger.add_inflow(good, added);
     }
 
+    /// What the source would hold at `at` if its production were booked, without booking it.
+    pub fn source_stock_at(&self, id: SourceId, at: Minutes) -> Qty {
+        let src = &self.sources[id.0 as usize];
+        let elapsed = at.0.saturating_sub(src.at.0);
+        let numerator = (src.per_day.0 as u128) * (elapsed as u128) + src.remainder as u128;
+        let produced = Qty((numerator / DAY as u128).min(u64::MAX as u128) as u64);
+        src.stock.saturating_add(produced).min(src.cap.max(src.stock))
+    }
+
     pub fn carried_weight(&self, a: AgentId) -> f64 {
         let agent = &self.agents[a.index()];
         agent.holdings.iter().zip(&self.catalogue.goods).map(|(q, g)| q.as_f64() * g.weight).sum()
