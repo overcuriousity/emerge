@@ -31,3 +31,15 @@ experiment_base = 0.02
 experiment_urgency_gain = 0.3
 acceptability_prior = 0.1
 max_routines = 16
+
+# How IQ sets the readable brain's search: steps ahead = 1 + (iq - floor) / step, capped;
+# sequences kept per step = 2 * depth + 2; error of its estimates = (ceiling - iq) / scale, clamped.
+search_iq_floor = 70.0
+search_iq_step = 15.0
+search_depth_max = 5
+noise_iq_ceiling = 130.0
+noise_iq_scale = 100.0
+noise_min = 0.02
+noise_max = 0.60
+# A brain discounts risky work by fail chance x (this - risk_appetite).
+risk_caution_base = 1.5

@@ -52,6 +52,14 @@ pub struct Settings {
     pub experiment_urgency_gain: f64,
     pub acceptability_prior: f64,
     pub max_routines: usize,
+    pub search_iq_floor: f64,
+    pub search_iq_step: f64,
+    pub search_depth_max: usize,
+    pub noise_iq_ceiling: f64,
+    pub noise_iq_scale: f64,
+    pub noise_min: f64,
+    pub noise_max: f64,
+    pub risk_caution_base: f64,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -76,6 +84,9 @@ pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
         ("experiment_base", s.experiment_base),
         ("experiment_urgency_gain", s.experiment_urgency_gain),
         ("acceptability_prior", s.acceptability_prior),
+        ("noise_min", s.noise_min),
+        ("noise_max", s.noise_max),
+        ("risk_caution_base", s.risk_caution_base),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
@@ -89,6 +100,9 @@ pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
         if value == 0 {
             return Err(invalid(F, name, "must be at least 1"));
         }
+    }
+    if !(s.search_iq_step > 0.0) || !(s.noise_iq_scale > 0.0) || s.search_depth_max == 0 || s.noise_min > s.noise_max {
+        return Err(invalid(F, "search", "search_iq_step and noise_iq_scale must be above 0, search_depth_max at least 1, noise_min at most noise_max"));
     }
     if s.rest_options_minutes.is_empty() || s.rest_options_minutes.contains(&0) {
         return Err(invalid(F, "rest_options_minutes", "needs at least one value, each at least 1"));

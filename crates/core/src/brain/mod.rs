@@ -3,6 +3,8 @@
 //! The world side lists what is physically possible. Everything about wanting lives behind
 //! this trait, so a different kind of brain can be plugged in without touching the world.
 
+pub mod model;
+pub mod readable;
 pub mod valuation;
 
 use rand::RngExt;
