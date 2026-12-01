@@ -14,6 +14,7 @@ The owner wants this explored. The core is built with a brain socket so that it 
 - Mixed populations of readable and neural brains allow a side-by-side comparison.
 - The tile grid and step-by-step movement mode let a brain also be trained on movement.
 - A possible middle step: keep search and routines, and let a small network learn only the valuation of situations.
+- Judging whether an agreement paid off. The readable brain's measure in stage 3 is crude: whether the agent got better off while the agreement ran, which cannot tell a good deal from a good week. A learned valuation is the natural place for a better one.
 - Known difficulties to plan for: slow learning, instability when all agents learn at once, and decisions whose reasons cannot be read.
 
 ## Needs, actions and services
