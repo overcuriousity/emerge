@@ -114,6 +114,9 @@ pub struct World {
     /// The moment the infrastructure was last brought up to date.
     #[serde(default)]
     pub last_tick: Minutes,
+    /// Per need, thousandth-minutes of breathing not yet booked, so rounding never loses anything.
+    #[serde(default)]
+    pub breath_remainder: Vec<u64>,
 }
 
 impl World {
@@ -215,7 +218,51 @@ impl World {
             ledger.add_inflow(*good, *qty);
         }
 
-        World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, last_tick: Minutes(0) }
+        let breath_remainder = vec![0; catalogue.needs.len()];
+        let mut w = World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, last_tick: Minutes(0), breath_remainder };
+        w.refresh_ambient();
+        w
+    }
+
+    /// How full an ambient need is for everyone: what the air holds against what all the living
+    /// breathe over `ambient_buffer_days`. Full when nobody is alive.
+    pub fn ambient_fill(&self, need: NeedId) -> f64 {
+        let def = &self.catalogue.needs[need.index()];
+        let Some(good) = def.good else { return 1.0 };
+        let living = self.agents.iter().filter(|a| a.alive).count() as f64;
+        let wanted = living * def.per_agent_per_day.as_f64() * self.settings.ambient_buffer_days;
+        if wanted <= 0.0 { 1.0 } else { (self.air[good.index()].as_f64() / wanted).min(1.0) }
+    }
+
+    /// Sets every living agent's ambient needs from the air.
+    pub fn refresh_ambient(&mut self) {
+        for (i, def) in self.catalogue.needs.iter().enumerate() {
+            if def.kind != NeedKind::Ambient {
+                continue;
+            }
+            let fill = self.ambient_fill(NeedId(i as u16));
+            for agent in self.agents.iter_mut().filter(|a| a.alive) {
+                agent.needs.fill[i] = fill;
+            }
+        }
+    }
+
+    /// What a death leaves: the agent's goods drop onto the floor of its room, and the body's goods
+    /// (`corpse_goods`) are added there. An agent in no room keeps what it held.
+    pub fn bury(&mut self, a: AgentId) {
+        let Some(room) = self.agents[a.index()].room else { return };
+        let holdings = std::mem::replace(&mut self.agents[a.index()].holdings, vec![Qty::ZERO; self.catalogue.goods.len()]);
+        let floor = &mut self.floor[room.index()];
+        for (f, q) in floor.iter_mut().zip(holdings) {
+            *f = f.saturating_add(q);
+        }
+        for body in &self.settings.corpse_goods {
+            if let Some(good) = self.catalogue.good(&body.good) {
+                let qty = Qty::from_f64(body.qty);
+                floor[good.index()] = floor[good.index()].saturating_add(qty);
+                self.ledger.add_inflow(good, qty);
+            }
+        }
     }
 
     /// Books the source's production up to `to`. What would exceed the cap is never produced.

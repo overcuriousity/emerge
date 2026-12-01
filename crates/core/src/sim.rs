@@ -140,6 +140,7 @@ impl Simulation {
                 agent.alive = false;
                 agent.died_of = cause;
                 self.courses[i].legs.clear();
+                self.world.bury(id);
                 sink.event(&Event { at, agent: id, kind: EventKind::Died { cause } });
                 continue;
             }
@@ -269,6 +270,7 @@ impl Simulation {
         let sim: Simulation = serde_json::from_slice(bytes)?;
         let w = &sim.world;
         crate::data::validate_settings(&w.settings)?;
+        crate::data::validate_settings_with(&w.settings, &w.catalogue)?;
         let n = w.agents.len();
         let bad = |what: &str| Err(LoadError::Inconsistent(what.to_string()));
         if sim.brains.len() != n || sim.courses.len() != n {
@@ -300,7 +302,7 @@ impl Simulation {
         if w.agents.iter().any(|a| !room_ok(a.room)) {
             return bad("an agent is in a room that does not exist");
         }
-        if w.floor.len() != rooms || w.floor.iter().any(|f| f.len() != goods) || w.air.len() != goods {
+        if w.breath_remainder.len() != needs || w.floor.len() != rooms || w.floor.iter().any(|f| f.len() != goods) || w.air.len() != goods {
             return bad("the floors or the air do not match the station and the catalogue");
         }
         for (i, o) in w.objects.iter().enumerate() {

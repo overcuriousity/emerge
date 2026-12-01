@@ -104,3 +104,47 @@ repair = [{ good = "parts", qty = 1.0 }]
 [[object.process]]
 minutes = 60
 power = -1.0
+
+[[good]]
+key = "oxygen"
+weight = 1.0
+
+[[good]]
+key = "hydrogen"
+weight = 1.0
+
+[[need]]
+key = "air"
+level = 1
+kind = "ambient"
+good = "oxygen"
+per_agent_per_day = 0.5
+health_loss_per_day_when_empty = 20.0
+
+[[need]]
+key = "relief"
+level = 1
+kind = "pressure"
+produces = "waste"
+per_fill = 1.0
+fed_by = ["water", "food"]
+pressure_per_fill = 0.5
+felt_below = 0.5
+health_loss_per_day_when_empty = 0.02
+
+[[object]]
+key = "electrolyser"
+vents_to_air = ["oxygen"]
+input_cap = 20.0
+output_cap = 20.0
+[[object.process]]
+minutes = 30
+power = 0.0
+inputs = [{ good = "water", qty = 1.0 }]
+outputs = [{ good = "hydrogen", qty = 1.0 }, { good = "oxygen", qty = 0.5 }]
+
+[[object]]
+key = "toilet"
+accepts = ["waste"]
+users = 1
+output_cap = 20.0

@@ -79,6 +79,18 @@ pub struct Settings {
     pub operate_minutes: u32,
     pub repair_minutes: u32,
     pub repair_step: f64,
+    pub ambient_buffer_days: f64,
+    pub relieve_minutes: u32,
+    pub foul_health_per_day: f64,
+    pub corpse_goods: Vec<SettingAmount>,
+}
+
+/// A good named by its catalogue key, with a quantity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingAmount {
+    pub good: String,
+    pub qty: f64,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -120,6 +132,8 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("walk_minutes_per_tile", s.walk_minutes_per_tile),
         ("handle_units", s.handle_units),
         ("repair_step", s.repair_step),
+        ("ambient_buffer_days", s.ambient_buffer_days),
+        ("foul_health_per_day", s.foul_health_per_day),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
@@ -128,7 +142,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         }
     }
     // Every action must take at least one minute, or time would not advance.
-    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes), ("put_minutes", s.put_minutes), ("take_minutes", s.take_minutes), ("infrastructure_tick_minutes", s.infrastructure_tick_minutes), ("operate_minutes", s.operate_minutes), ("repair_minutes", s.repair_minutes)];
+    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes), ("put_minutes", s.put_minutes), ("take_minutes", s.take_minutes), ("infrastructure_tick_minutes", s.infrastructure_tick_minutes), ("operate_minutes", s.operate_minutes), ("repair_minutes", s.repair_minutes), ("relieve_minutes", s.relieve_minutes)];
     for (name, value) in durations {
         if value == 0 {
             return Err(invalid(F, name, "must be at least 1"));
@@ -140,6 +154,9 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
     }
     if s.rest_options_minutes.is_empty() || s.rest_options_minutes.contains(&0) {
         return Err(invalid(F, "rest_options_minutes", "needs at least one value, each at least 1"));
+    }
+    if s.corpse_goods.iter().any(|a| !ok_rate(a.qty)) {
+        return Err(invalid(F, "corpse_goods", "qty must be a non-negative number"));
     }
     let finite = [
         ("iq_mean", s.iq_mean),
@@ -155,6 +172,16 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
     Ok(())
 }
 
+/// Checks the settings that name catalogue entries.
+pub fn validate_settings_with(s: &Settings, cat: &Catalogue) -> Result<(), DataError> {
+    for a in &s.corpse_goods {
+        if cat.good(&a.good).is_none() {
+            return Err(DataError::UnknownKey { file: "settings", entry: "corpse_goods".into(), key: a.good.clone() });
+        }
+    }
+    Ok(())
+}
+
 // --------------------------------------------------------------- catalogue
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +190,10 @@ pub enum NeedKind {
     Drain,
     /// Computed from what the agent holds: days of supply against a target.
     Reserve,
+    /// The same for everyone: how much of a good the station air holds against what all breathe.
+    Ambient,
+    /// Falls as other needs are met and is refilled by relieving oneself, which makes a good.
+    Pressure,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -181,6 +212,23 @@ pub struct NeedDef {
     /// How many times faster the need drains while walking.
     #[serde(default = "one")]
     pub walk_drain_factor: f64,
+    /// Ambient: the good in the air, and how much of it each living agent uses per day.
+    #[serde(default)]
+    pub good: Option<GoodId>,
+    #[serde(default)]
+    pub per_agent_per_day: Qty,
+    /// Pressure: the good relieving makes, how much per full need, which needs feed it and how fast.
+    #[serde(default)]
+    pub produces: Option<GoodId>,
+    #[serde(default)]
+    pub per_fill: Qty,
+    #[serde(default)]
+    pub fed_by: Vec<NeedId>,
+    #[serde(default)]
+    pub pressure_per_fill: f64,
+    /// Waste lying in the room drags this need down.
+    #[serde(default)]
+    pub fouled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -191,6 +239,14 @@ pub struct GoodDef {
     pub minutes_per_unit: f64,
     /// Fill added to a need per whole unit consumed.
     pub effects: Vec<(NeedId, f64)>,
+    /// What it turns into as it decays, and the share that does so per day.
+    #[serde(default)]
+    pub spoils_into: Option<GoodId>,
+    #[serde(default)]
+    pub spoil_per_day: f64,
+    /// How badly a unit lying on the floor fouls the room.
+    #[serde(default)]
+    pub fouls: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -302,6 +358,18 @@ struct RawNeed {
     stress_damping: f64,
     #[serde(default = "one")]
     walk_drain_factor: f64,
+    good: Option<String>,
+    #[serde(default)]
+    per_agent_per_day: f64,
+    produces: Option<String>,
+    #[serde(default)]
+    per_fill: f64,
+    #[serde(default)]
+    fed_by: Vec<String>,
+    #[serde(default)]
+    pressure_per_fill: f64,
+    #[serde(default)]
+    fouled: bool,
 }
 
 fn one() -> f64 {
@@ -317,6 +385,11 @@ struct RawGood {
     minutes_per_unit: f64,
     #[serde(default)]
     effects: Vec<RawEffect>,
+    spoils_into: Option<String>,
+    #[serde(default)]
+    spoil_per_day: f64,
+    #[serde(default)]
+    fouls: f64,
 }
 
 #[derive(Deserialize)]
@@ -368,9 +441,11 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         let kind = match n.kind.as_str() {
             "drain" => NeedKind::Drain,
             "reserve" => NeedKind::Reserve,
+            "ambient" => NeedKind::Ambient,
+            "pressure" => NeedKind::Pressure,
             other => return Err(invalid(F, entry, format!("unknown kind \"{other}\""))),
         };
-        if ![n.drain_per_day, n.health_loss_per_day_when_empty, n.rest_fill_per_hour, n.target_days, n.walk_drain_factor].into_iter().all(ok_rate) {
+        if ![n.drain_per_day, n.health_loss_per_day_when_empty, n.rest_fill_per_hour, n.target_days, n.walk_drain_factor, n.per_agent_per_day, n.per_fill, n.pressure_per_fill].into_iter().all(ok_rate) {
             return Err(invalid(F, entry, "rates must be non-negative numbers"));
         }
         if !(n.felt_below > 0.0 && n.felt_below <= 1.0) || !(0.0..=1.0).contains(&n.stress_damping) {
@@ -390,9 +465,17 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             felt_below: n.felt_below,
             stress_damping: n.stress_damping,
             walk_drain_factor: n.walk_drain_factor,
+            good: None,
+            per_agent_per_day: Qty::from_f64(n.per_agent_per_day),
+            produces: None,
+            per_fill: Qty::from_f64(n.per_fill),
+            fed_by: Vec::new(),
+            pressure_per_fill: n.pressure_per_fill,
+            fouled: n.fouled,
         });
     }
-    let need_id = |key: &str| needs.iter().position(|n| n.key == key).map(|i| NeedId(i as u16));
+    let need_keys: Vec<String> = needs.iter().map(|n| n.key.clone()).collect();
+    let need_id = |key: &str| need_keys.iter().position(|k| k == key).map(|i| NeedId(i as u16));
 
     let mut goods = Vec::with_capacity(raw.good.len());
     for g in &raw.good {
@@ -400,8 +483,8 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         if goods.iter().any(|d: &GoodDef| d.key == g.key) {
             return Err(invalid(F, entry, "duplicate key"));
         }
-        if !ok_rate(g.weight) || !ok_rate(g.minutes_per_unit) {
-            return Err(invalid(F, entry, "weight and minutes_per_unit must be non-negative numbers"));
+        if ![g.weight, g.minutes_per_unit, g.spoil_per_day, g.fouls].into_iter().all(ok_rate) {
+            return Err(invalid(F, entry, "weight, minutes_per_unit, spoil_per_day and fouls must be non-negative numbers"));
         }
         let mut effects = Vec::with_capacity(g.effects.len());
         for e in &g.effects {
@@ -411,9 +494,50 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             }
             effects.push((id, e.fill));
         }
-        goods.push(GoodDef { key: g.key.clone(), weight: g.weight, minutes_per_unit: g.minutes_per_unit, effects });
+        goods.push(GoodDef { key: g.key.clone(), weight: g.weight, minutes_per_unit: g.minutes_per_unit, effects, spoils_into: None, spoil_per_day: g.spoil_per_day, fouls: g.fouls });
     }
-    let good_id = |key: &str| goods.iter().position(|g| g.key == key).map(|i| GoodId(i as u16));
+    let good_keys: Vec<String> = goods.iter().map(|g| g.key.clone()).collect();
+    let good_id = |key: &str| good_keys.iter().position(|k| k == key).map(|i| GoodId(i as u16));
+
+    // Second pass: what refers to goods or to other needs, now that all are known.
+    let mut spoils = Vec::with_capacity(raw.good.len());
+    for g in &raw.good {
+        let entry = format!("good {}", g.key);
+        let into = match &g.spoils_into {
+            Some(key) => Some(good_id(key).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: key.clone() })?),
+            None => None,
+        };
+        if into.is_some_and(|i| good_keys[i.index()] == g.key) {
+            return Err(invalid(F, entry, "cannot spoil into itself"));
+        }
+        spoils.push(into);
+    }
+    for (def, into) in goods.iter_mut().zip(spoils) {
+        def.spoils_into = into;
+    }
+    for (i, n) in raw.need.iter().enumerate() {
+        let entry = format!("need {}", n.key);
+        let lookup = |key: &Option<String>| -> Result<Option<GoodId>, DataError> {
+            match key {
+                Some(k) => good_id(k).map(Some).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: k.clone() }),
+                None => Ok(None),
+            }
+        };
+        let (good, produces) = (lookup(&n.good)?, lookup(&n.produces)?);
+        let mut fed_by = Vec::with_capacity(n.fed_by.len());
+        for key in &n.fed_by {
+            fed_by.push(need_id(key).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: key.clone() })?);
+        }
+        match needs[i].kind {
+            NeedKind::Ambient if good.is_none() => return Err(invalid(F, entry, "an ambient need names the good in the air")),
+            NeedKind::Pressure if produces.is_none() => return Err(invalid(F, entry, "a pressure need names the good it produces")),
+            _ => {}
+        }
+        let def = &mut needs[i];
+        def.good = good;
+        def.produces = produces;
+        def.fed_by = fed_by;
+    }
 
     let mut recipes = Vec::with_capacity(raw.recipe.len());
     for r in &raw.recipe {

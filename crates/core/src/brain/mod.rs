@@ -49,7 +49,7 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         .iter()
         .enumerate()
         .map(|(i, def)| match def.kind {
-            NeedKind::Drain => agent.needs.fill[i],
+            NeedKind::Drain | NeedKind::Ambient | NeedKind::Pressure => agent.needs.fill[i],
             NeedKind::Reserve => w.reserve_fill(a, crate::units::NeedId(i as u16)),
         })
         .collect();

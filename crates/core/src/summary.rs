@@ -27,6 +27,7 @@ fn action_slot(action: &Action) -> usize {
         Action::Take { .. } => 7,
         Action::Operate { .. } => 8,
         Action::Repair { .. } => 9,
+        Action::Relieve { .. } => 10,
     }
 }
 

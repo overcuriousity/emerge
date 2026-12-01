@@ -9,7 +9,7 @@ use std::time::Instant;
 use clap::{Parser, Subcommand, ValueEnum};
 use colony_core::{
     ACTION_NAMES, AnyBrain, BrainKind, DAY, DecisionRecord, Event, Minutes, Simulation, Sink, Summary, event_json, mean_dissatisfaction,
-    parse_catalogue, parse_scenario, parse_settings,
+    parse_catalogue, parse_scenario, parse_settings, validate_settings_with,
 };
 
 #[derive(Parser)]
@@ -112,6 +112,7 @@ fn build(args: &RunArgs) -> Result<Simulation, String> {
     }
     let settings = parse_settings(&read(&args.settings)?).map_err(|e| format!("{} ({})", e, args.settings.display()))?;
     let catalogue = parse_catalogue(&read(&args.catalogue)?).map_err(|e| format!("{} ({})", e, args.catalogue.display()))?;
+    validate_settings_with(&settings, &catalogue).map_err(|e| format!("{} ({})", e, args.settings.display()))?;
     let scenario = parse_scenario(&read(&args.scenario)?, &catalogue).map_err(|e| format!("{} ({})", e, args.scenario.display()))?;
     let brain = match args.brain {
         BrainArg::Readable => BrainKind::Readable,

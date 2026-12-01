@@ -78,3 +78,10 @@ operate_minutes = 1
 repair_minutes = 60
 # Condition restored by one repair, 0 to 1.
 repair_step = 0.25
+# An ambient need is full while the air holds this many days of what everyone breathes.
+ambient_buffer_days = 2.0
+relieve_minutes = 5
+# Health lost per day per unit of foulness in the room (goods on the floor times their fouls).
+foul_health_per_day = 0.01
+# What a body adds to the floor where an agent dies, besides what it carried.
+corpse_goods = []

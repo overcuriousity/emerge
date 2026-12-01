@@ -4,8 +4,9 @@
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
+use crate::data::NeedKind;
 use crate::station::RoomId;
-use crate::units::{DAY, Minutes, ObjectId};
+use crate::units::{DAY, GoodId, Minutes, NeedId, ObjectId, Qty};
 use crate::world::{SimRng, World};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -177,5 +178,102 @@ pub fn tick(w: &mut World, now: Minutes, rng: &mut SimRng) -> Vec<InfraEvent> {
             }
         }
     }
+
+    breathe(w, dt);
+    spoil(w, dt, rng);
+    foul(w, dt);
     events
+}
+
+/// 5. Everyone alive breathes from the shared air, and suffers together when it runs short.
+fn breathe(w: &mut World, dt: u64) {
+    if w.breath_remainder.len() != w.catalogue.needs.len() {
+        w.breath_remainder = vec![0; w.catalogue.needs.len()];
+    }
+    let living = w.agents.iter().filter(|a| a.alive).count() as u128;
+    for i in 0..w.catalogue.needs.len() {
+        let def = &w.catalogue.needs[i];
+        let (NeedKind::Ambient, Some(good)) = (def.kind, def.good) else { continue };
+        let numerator = def.per_agent_per_day.0 as u128 * living * dt as u128 + w.breath_remainder[i] as u128;
+        let wanted = Qty((numerator / DAY as u128).min(u64::MAX as u128) as u64);
+        w.breath_remainder[i] = (numerator % DAY as u128) as u64;
+        let there = &mut w.air[good.index()];
+        let used = wanted.min(*there);
+        if used < wanted {
+            w.breath_remainder[i] = 0;
+        }
+        *there = there.saturating_sub(used);
+        w.ledger.add_outflow(good, used);
+        let fill = w.ambient_fill(NeedId(i as u16));
+        let loss = if fill <= 0.0 { def.health_loss_per_day_when_empty * dt as f64 / DAY as f64 } else { 0.0 };
+        for agent in w.agents.iter_mut().filter(|a| a.alive) {
+            agent.needs.fill[i] = fill;
+            agent.needs.health = (agent.needs.health - loss).max(0.0);
+        }
+    }
+}
+
+/// Moves part of a quantity from one good to another, rounding at random so that small
+/// quantities decay at the right rate on average. Returns how much moved.
+fn decay_part(q: Qty, share: f64, rng: &mut SimRng) -> Qty {
+    let x = q.0 as f64 * share;
+    let whole = x.floor();
+    let frac = x - whole;
+    let extra = if frac > 0.0 && rng.random::<f64>() < frac { 1 } else { 0 };
+    Qty((whole as u64).saturating_add(extra)).min(q)
+}
+
+/// 6. Goods that spoil turn into what they spoil into, wherever they are: carried, in objects, on floors.
+fn spoil(w: &mut World, dt: u64, rng: &mut SimRng) {
+    for g in 0..w.catalogue.goods.len() {
+        let def = &w.catalogue.goods[g];
+        let Some(into) = def.spoils_into else { continue };
+        if def.spoil_per_day <= 0.0 {
+            continue;
+        }
+        let share = (def.spoil_per_day * dt as f64 / DAY as f64).min(1.0);
+        let mut moved = Qty::ZERO;
+        let mut turn = |slots: &mut Vec<Qty>| {
+            let part = decay_part(slots[g], share, rng);
+            if part > Qty::ZERO {
+                slots[g] = slots[g].saturating_sub(part);
+                slots[into.index()] = slots[into.index()].saturating_add(part);
+                moved = moved.saturating_add(part);
+            }
+        };
+        for agent in &mut w.agents {
+            turn(&mut agent.holdings);
+        }
+        for o in &mut w.objects {
+            turn(&mut o.inputs);
+            turn(&mut o.outputs);
+            turn(&mut o.stored);
+        }
+        for f in &mut w.floor {
+            turn(f);
+        }
+        w.ledger.add_outflow(GoodId(g as u16), moved);
+        w.ledger.add_inflow(into, moved);
+    }
+}
+
+/// 7. What lies on a room's floor harms those in the room, and the needs it fouls.
+fn foul(w: &mut World, dt: u64) {
+    let rate = w.settings.foul_health_per_day * dt as f64 / DAY as f64;
+    if rate <= 0.0 {
+        return;
+    }
+    let foulness: Vec<f64> = w.floor.iter().map(|f| f.iter().zip(&w.catalogue.goods).map(|(q, g)| q.as_f64() * g.fouls).sum()).collect();
+    let fouled: Vec<usize> = w.catalogue.needs.iter().enumerate().filter(|(_, n)| n.fouled).map(|(i, _)| i).collect();
+    for agent in w.agents.iter_mut().filter(|a| a.alive) {
+        let Some(room) = agent.room else { continue };
+        let harm = foulness[room.index()] * rate;
+        if harm <= 0.0 {
+            continue;
+        }
+        agent.needs.health = (agent.needs.health - harm).max(0.0);
+        for i in &fouled {
+            agent.needs.fill[*i] = (agent.needs.fill[*i] - harm).max(0.0);
+        }
+    }
 }

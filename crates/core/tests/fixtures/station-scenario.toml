@@ -6,6 +6,7 @@ start_fill = 0.8
 known_recipes = ["cook"]
 endowment = [{ good = "water", qty = 2.0 }, { good = "plants", qty = 2.0 }]
 agent_start = [{ x = 1, y = 1 }]
+air = [{ good = "oxygen", qty = 1000.0 }]
 map = '''
 #########
 #..#....#

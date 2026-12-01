@@ -5,10 +5,10 @@
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::data::Settings;
+use crate::data::{NeedKind, Settings};
 use crate::infrastructure::Switch;
 use crate::station::Pos;
-use crate::units::{AgentId, GoodId, HOUR, Minutes, NO_ROOM, ObjectId, Qty, RecipeId, SourceId};
+use crate::units::{AgentId, GoodId, HOUR, Minutes, NO_ROOM, NeedId, ObjectId, Qty, RecipeId, SourceId};
 use crate::world::{SimRng, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +34,8 @@ pub enum Action {
     Operate { switch: Switch, on: bool },
     /// Restore some of an object's condition with the goods its type names.
     Repair { object: ObjectId },
+    /// Relieve oneself: on the floor of the room (none), or into an object that accepts what the body gives up.
+    Relieve { at: Option<ObjectId> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,10 +66,14 @@ pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
             .chain(goods().map(|good| Action::Put { good, into: Some(object) }))
             .chain(goods().map(|good| Action::Take { good, from: Some(object) }))
             .chain(w.settings.rest_options_minutes.iter().map(|m| Action::RestAt { object, minutes: *m }))
-            .chain(std::iter::once(Action::Repair { object }));
+            .chain(std::iter::once(Action::Repair { object }))
+            .chain(std::iter::once(Action::Relieve { at: Some(object) }));
         out.extend(at_object.filter(|action| possible(w, a, action)));
     }
-    let on_floor = goods().map(|good| Action::Put { good, into: None }).chain(goods().map(|good| Action::Take { good, from: None }));
+    let on_floor = goods()
+        .map(|good| Action::Put { good, into: None })
+        .chain(goods().map(|good| Action::Take { good, from: None }))
+        .chain(std::iter::once(Action::Relieve { at: None }));
     out.extend(on_floor.filter(|action| possible(w, a, action)));
     out.push(Action::Wait { minutes: w.settings.wait_minutes });
     out
@@ -78,7 +84,8 @@ pub fn place_of(w: &World, a: AgentId, action: &Action) -> Option<Pos> {
     let at = |o: ObjectId| w.objects.get(o.index()).map(|o| o.pos);
     match *action {
         Action::Move { to } => Some(to),
-        Action::GatherFrom { object, .. } | Action::RestAt { object, .. } | Action::Repair { object } => at(object),
+        Action::GatherFrom { object, .. } | Action::RestAt { object, .. } | Action::Repair { object } | Action::Relieve { at: Some(object) } => at(object),
+        Action::Relieve { at: None } => None,
         Action::Operate { switch: Switch::Object(object), .. } => at(object),
         Action::Operate { switch: Switch::Room(room), .. } => room_switch(w, a, room),
         Action::Put { into: Some(object), .. } | Action::Take { from: Some(object), .. } => at(object),
@@ -131,6 +138,29 @@ pub fn room_for(w: &World, object: ObjectId, good: GoodId) -> Qty {
     }
 }
 
+/// What relieving would give now: per pressure need that is not full (and, at an object, whose good
+/// it accepts and has room for), the need, the good and how much of it.
+pub fn relief(w: &World, a: AgentId, at: Option<ObjectId>) -> Vec<(NeedId, GoodId, Qty)> {
+    let fill = &w.agents[a.index()].needs.fill;
+    let mut out = Vec::new();
+    for (i, def) in w.catalogue.needs.iter().enumerate() {
+        let (NeedKind::Pressure, Some(good)) = (def.kind, def.produces) else { continue };
+        if fill[i] >= 1.0 {
+            continue;
+        }
+        let qty = Qty::from_f64(def.per_fill.as_f64() * (1.0 - fill[i]));
+        if let Some(object) = at {
+            let kind = w.object_type(object);
+            let room = kind.output_cap.saturating_sub(w.objects[object.index()].outputs[good.index()]);
+            if !kind.accepts.contains(&good) || qty > room {
+                continue;
+            }
+        }
+        out.push((NeedId(i as u16), good, qty));
+    }
+    out
+}
+
 /// Whether the object has a free place for one more user.
 pub fn has_free_place(w: &World, object: ObjectId) -> bool {
     let limit = w.object_type(object).users;
@@ -156,6 +186,8 @@ fn possible(w: &World, a: AgentId, action: &Action) -> bool {
         Action::RestAt { object, minutes } => {
             usable(object) && !w.object_type(object).need_effects.is_empty() && w.settings.rest_options_minutes.contains(&minutes) && has_free_place(w, object)
         }
+        Action::Relieve { at: None } => agent.room.is_some() && !relief(w, a, None).is_empty(),
+        Action::Relieve { at: Some(object) } => usable(object) && has_free_place(w, object) && !relief(w, a, Some(object)).is_empty(),
         Action::Operate { switch: Switch::Object(object), .. } => object.index() < w.objects.len(),
         Action::Operate { switch: Switch::Room(room), .. } => room.index() < w.station.rooms.len(),
         Action::Repair { object } => {
@@ -192,6 +224,7 @@ pub fn duration(w: &World, action: &Action) -> Minutes {
         Action::Take { .. } => w.settings.take_minutes,
         Action::Operate { .. } => w.settings.operate_minutes,
         Action::Repair { .. } => w.settings.repair_minutes,
+        Action::Relieve { .. } => w.settings.relieve_minutes,
         // A walk is timed leg by leg by the run loop; a move to where one stands takes no time.
         Action::Move { .. } => 0,
     };
@@ -231,7 +264,7 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) -> Minutes {
             w.ledger.add_outflow(good, amount);
             takes = Minutes(consume_minutes(amount, w.catalogue.goods[good.index()].minutes_per_unit, w.settings.consume_minutes));
         }
-        Action::RestAt { object, .. } => w.objects[object.index()].users.push(a),
+        Action::RestAt { object, .. } | Action::Relieve { at: Some(object) } => w.objects[object.index()].users.push(a),
         Action::Repair { object } => {
             for (good, qty) in w.object_type(object).repair.clone() {
                 let held = &mut w.agents[a.index()].holdings[good.index()];
@@ -247,7 +280,8 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) -> Minutes {
         | Action::GatherFrom { .. }
         | Action::Put { .. }
         | Action::Take { .. }
-        | Action::Operate { .. } => {}
+        | Action::Operate { .. }
+        | Action::Relieve { at: None } => {}
     }
     takes
 }
@@ -322,8 +356,17 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             let agent = &mut w.agents[a.index()];
             let units = agent.consuming.as_f64();
             agent.consuming = Qty::ZERO;
+            let before = agent.needs.fill.clone();
             for (need, fill) in &w.catalogue.goods[good.index()].effects {
                 agent.needs.add(*need, fill * units);
+            }
+            // Pressure builds as the needs that feed it are met.
+            for (p, def) in w.catalogue.needs.iter().enumerate() {
+                if def.kind != NeedKind::Pressure {
+                    continue;
+                }
+                let fed: f64 = def.fed_by.iter().map(|n| (agent.needs.fill[n.index()] - before[n.index()]).max(0.0)).sum();
+                agent.needs.add(NeedId(p as u16), -fed * def.pressure_per_fill);
             }
             Outcome::Done
         }
@@ -386,6 +429,28 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             let h = &mut w.agents[a.index()].holdings[good.index()];
             *h = h.saturating_add(qty);
             Outcome::Got { good, qty }
+        }
+        Action::Relieve { at } => {
+            let made = relief(w, a, at);
+            if let Some(object) = at {
+                w.objects[object.index()].users.retain(|u| *u != a);
+            }
+            let mut first = Outcome::Done;
+            for (need, good, qty) in made {
+                w.agents[a.index()].needs.fill[need.index()] = 1.0;
+                let slot = match (at, w.agents[a.index()].room) {
+                    (Some(object), _) => &mut w.objects[object.index()].outputs[good.index()],
+                    (None, Some(room)) => &mut w.floor[room.index()][good.index()],
+                    // Nowhere to put it: on the spot is only legal in a room.
+                    (None, None) => continue,
+                };
+                *slot = slot.saturating_add(qty);
+                w.ledger.add_inflow(good, qty);
+                if first == Outcome::Done {
+                    first = Outcome::Left { good, qty };
+                }
+            }
+            first
         }
         Action::Operate { switch, on } => {
             match switch {

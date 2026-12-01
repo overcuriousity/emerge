@@ -21,7 +21,16 @@ pub struct Needs {
 
 impl Needs {
     pub fn new(cat: &Catalogue, start_fill: f64, at: Minutes) -> Needs {
-        let fill = cat.needs.iter().map(|n| if n.kind == NeedKind::Drain { start_fill } else { 0.0 }).collect();
+        let fill = cat
+            .needs
+            .iter()
+            .map(|n| match n.kind {
+                NeedKind::Drain | NeedKind::Pressure => start_fill,
+                // The world sets it from the air.
+                NeedKind::Ambient => 1.0,
+                NeedKind::Reserve => 0.0,
+            })
+            .collect();
         Needs { fill, health: 1.0, stress: 0.0, at }
     }
 
@@ -41,7 +50,8 @@ impl Needs {
         let mut harmful_need_empty = false;
         let health_before = self.health;
         for (def, fill) in cat.needs.iter().zip(self.fill.iter_mut()) {
-            if def.kind != NeedKind::Drain {
+            // A pressure need does not change by itself but costs health while empty.
+            if !matches!(def.kind, NeedKind::Drain | NeedKind::Pressure) {
                 continue;
             }
             let gain = if resting { def.rest_fill_per_hour * 24.0 } else { 0.0 };
@@ -92,7 +102,7 @@ impl Needs {
         cat.needs
             .iter()
             .zip(&self.fill)
-            .position(|(def, fill)| def.kind == NeedKind::Drain && *fill <= 0.0 && def.health_loss_per_day_when_empty > 0.0)
+            .position(|(def, fill)| def.kind != NeedKind::Reserve && *fill <= 0.0 && def.health_loss_per_day_when_empty > 0.0)
             .map(|i| NeedId(i as u16))
     }
 }

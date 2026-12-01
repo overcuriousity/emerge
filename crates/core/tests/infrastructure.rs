@@ -237,3 +237,179 @@ fn infrastructure_is_deterministic_with_agents() {
     assert_eq!(a, b);
     assert!(a.1 > 0);
 }
+
+// ---------------------------------------------------------------- Task 6: air, relief, waste, decay
+
+fn need(w: &World, key: &str) -> usize {
+    w.catalogue.need(key).unwrap().index()
+}
+
+fn with_air(oxygen: f64) -> Simulation {
+    build_station_with(1, BrainKind::Random, |cat, sc, _| sc.air = amounts(cat, &[("oxygen", oxygen)]))
+}
+
+#[test]
+fn breathing_uses_up_the_air() {
+    let mut w = with_air(10.0).world;
+    let oxygen = good(&w.catalogue, "oxygen");
+    let out_before = w.ledger.outflow[oxygen.index()];
+    tick_to(&mut w, DAY, &mut rng());
+    assert_eq!(w.air[oxygen.index()], Qty::units(8));
+    assert_eq!(w.ledger.outflow[oxygen.index()].saturating_sub(out_before), Qty::units(2));
+    // 8 units against 4 agents x 0.5 a day x 2 days.
+    assert!(w.agents.iter().all(|a| (a.needs.fill[need(&w, "air")] - 1.0).abs() < 1e-9));
+    assert_eq!(w.check_conservation(), Ok(()));
+}
+
+#[test]
+fn everyone_suffers_together_when_the_air_runs_out() {
+    let mut sim = with_air(0.0);
+    let before: Vec<f64> = sim.world.agents.iter().map(|a| a.needs.health).collect();
+    tick(&mut sim.world, Minutes(10), &mut rng());
+    let lost: Vec<f64> = sim.world.agents.iter().zip(&before).map(|(a, b)| b - a.needs.health).collect();
+    assert!(lost[0] > 0.0 && lost.iter().all(|l| (l - lost[0]).abs() < 1e-12), "{lost:?}");
+
+    let mut sim = with_air(0.0);
+    let mut sum = Summary::default();
+    sim.run_until(Minutes(30 * DAY), &mut sum);
+    let air = sim.world.catalogue.need("air");
+    assert_eq!(sim.alive(), 0);
+    assert_eq!(sum.deaths.len(), 4);
+    assert!(sum.deaths.iter().all(|(_, _, cause)| *cause == air), "{:?}", sum.deaths);
+    assert_eq!(sim.world.check_conservation(), Ok(()));
+}
+
+#[test]
+fn an_electrolyser_feeds_the_air() {
+    let mut w = station(|cat, sc| place(cat, sc, "electrolyser", 4, 2, &[("water", 2.0)]));
+    let (oxygen, hydrogen) = (good(&w.catalogue, "oxygen"), good(&w.catalogue, "hydrogen"));
+    let e = object_of(&w, "electrolyser");
+    let air_before = w.air[oxygen.index()];
+    tick(&mut w, Minutes(30), &mut rng());
+    // Four agents breathe 2 units a day: 0.041 in 30 minutes, rounded down to thousandths.
+    assert_eq!(w.air[oxygen.index()], air_before.saturating_add(Qty(500)).saturating_sub(Qty(41)));
+    assert_eq!(w.objects[e.index()].outputs[oxygen.index()], Qty::ZERO);
+    assert_eq!(w.objects[e.index()].outputs[hydrogen.index()], Qty::units(1));
+    assert_eq!(w.check_conservation(), Ok(()));
+}
+
+#[test]
+fn eating_and_drinking_build_pressure_and_relief_makes_waste() {
+    let mut w = station(|cat, sc| place(cat, sc, "toilet", 1, 2, &[]));
+    w.settings.fail_chance_base = 0.0;
+    w.settings.fail_chance_min = 0.0;
+    let (water, waste) = (good(&w.catalogue, "water"), good(&w.catalogue, "waste"));
+    let (n_water, n_relief) = (need(&w, "water"), need(&w, "relief"));
+    let mut r = rng();
+    w.agents[0].needs.fill[n_water] = 0.0;
+    let drink = Action::Consume { good: water };
+    let took = start(&mut w, AgentId(0), &drink);
+    finish(&mut w, AgentId(0), &drink, took, &mut r);
+    // One unit fills water by 0.25, which lowers relief by 0.125 from its start at 0.8.
+    assert!((w.agents[0].needs.fill[n_relief] - 0.675).abs() < 1e-9, "{}", w.agents[0].needs.fill[n_relief]);
+    let here = Action::Relieve { at: None };
+    assert!(candidates(&w, AgentId(0)).contains(&here));
+    let took2 = start(&mut w, AgentId(0), &here);
+    assert_eq!(took2, Minutes(5));
+    finish(&mut w, AgentId(0), &here, Minutes(took.0 + 5), &mut r);
+    assert_eq!(w.agents[0].needs.fill[n_relief], 1.0);
+    assert_eq!(w.floor(RoomId(0))[waste.index()], Qty(325));
+    assert!(!is_legal(&w, AgentId(0), &here), "nothing left to relieve");
+    assert_eq!(w.check_conservation(), Ok(()));
+
+    let toilet = object_of(&w, "toilet");
+    w.agents[1].needs.fill[n_relief] = 0.4;
+    let there = Action::Relieve { at: Some(toilet) };
+    assert!(candidates(&w, AgentId(1)).contains(&there));
+    w.agents[1].pos = at(1, 2);
+    start(&mut w, AgentId(1), &there);
+    finish(&mut w, AgentId(1), &there, Minutes(20), &mut r);
+    assert_eq!(w.objects[toilet.index()].outputs[waste.index()], Qty(600));
+    assert!(w.objects[toilet.index()].users.is_empty());
+    assert_eq!(w.check_conservation(), Ok(()));
+}
+
+#[test]
+fn one_toilet_one_user() {
+    let mut sim = build_station_with(1, BrainKind::Random, |cat, sc, _| place(cat, sc, "toilet", 1, 3, &[]));
+    let toilet = object_of(&sim.world, "toilet");
+    let go = Action::Relieve { at: Some(toilet) };
+    for i in 0..4 {
+        let plan = if i < 2 { vec![go] } else { vec![Action::Wait { minutes: 30 }] };
+        sim.set_brain(AgentId(i), AnyBrain::Scripted(ScriptedBrain { choice: Choice::Plan(plan) }));
+    }
+    let mut v = VecSink::default();
+    sim.run_until(Minutes(30), &mut v);
+    assert_eq!(v.events.iter().filter(|e| e.kind == EventKind::Started(go)).count(), 1);
+    assert_eq!(sim.world.check_conservation(), Ok(()));
+}
+
+#[test]
+fn food_spoils_into_waste() {
+    let mut w = station(|cat, _| {
+        let plants = cat.good("plants").unwrap();
+        cat.goods[plants.index()].spoils_into = cat.good("waste");
+        cat.goods[plants.index()].spoil_per_day = 0.1;
+    });
+    let (plants, waste) = (good(&w.catalogue, "plants"), good(&w.catalogue, "waste"));
+    let shelf = object_of(&w, "shelf");
+    let ten = Qty::units(10);
+    w.agents[0].holdings[plants.index()] = ten;
+    w.objects[shelf.index()].stored[plants.index()] = ten;
+    w.floor[2][plants.index()] = ten;
+    w.ledger.add_inflow(plants, Qty::units(8 + 5 + 10));
+    tick(&mut w, Minutes(DAY), &mut rng());
+    for slots in [&w.agents[0].holdings, &w.objects[shelf.index()].stored, &w.floor[2]] {
+        assert_eq!((slots[plants.index()], slots[waste.index()]), (Qty::units(9), Qty::units(1)));
+    }
+    assert_eq!(w.check_conservation(), Ok(()));
+    // Small amounts spoil too, at the right rate on average.
+    let mut w2 = w.clone();
+    let mut r = rng();
+    let start = w2.agents[1].holdings[plants.index()];
+    tick_to(&mut w2, 2 * DAY + 10 * DAY, &mut r);
+    let left = w2.agents[1].holdings[plants.index()].as_f64() / start.as_f64();
+    // 1440 ticks of 0.1 x 10 / 1440 each: about e^-1 is left.
+    assert!((0.33..0.41).contains(&left), "{left}");
+    assert_eq!(w2.check_conservation(), Ok(()));
+}
+
+#[test]
+fn waste_on_the_floor_harms_those_in_the_room_only() {
+    let mut w = station(|cat, _| {
+        let waste = cat.good("waste").unwrap();
+        cat.goods[waste.index()].fouls = 1.0;
+        let comfort = cat.need("comfort").unwrap();
+        cat.needs[comfort.index()].fouled = true;
+    });
+    let waste = good(&w.catalogue, "waste");
+    w.floor[0][waste.index()] = Qty::units(10);
+    w.ledger.add_inflow(waste, Qty::units(10));
+    w.agents[3].pos = at(5, 5);
+    w.agents[3].room = Some(RoomId(2));
+    let comfort = need(&w, "comfort");
+    tick(&mut w, Minutes(DAY), &mut rng());
+    // Foulness 10 x 0.01 a day.
+    assert!((w.agents[0].needs.health - 0.9).abs() < 1e-9, "{}", w.agents[0].needs.health);
+    assert!((w.agents[0].needs.fill[comfort] - 0.7).abs() < 1e-9);
+    assert_eq!(w.agents[3].needs.health, 1.0);
+    assert_eq!(w.agents[3].needs.fill[comfort], 0.8);
+}
+
+#[test]
+fn a_dead_agent_s_goods_and_body_lie_where_it_died() {
+    let mut sim = build_station_with(1, BrainKind::Random, |_, _, s| s.corpse_goods = vec![SettingAmount { good: "waste".into(), qty: 30.0 }]);
+    sim.world.agents[0].needs.health = 0.0;
+    sim.run_until(Minutes(0), &mut NullSink);
+    let w = &sim.world;
+    assert!(!w.agents[0].alive);
+    let (water, plants, waste) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"), good(&w.catalogue, "waste"));
+    assert!(w.agents[0].holdings.iter().all(|q| *q == Qty::ZERO));
+    let floor = w.floor(RoomId(0));
+    assert_eq!((floor[water.index()], floor[plants.index()], floor[waste.index()]), (Qty::units(2), Qty::units(2), Qty::units(30)));
+    assert_eq!(w.check_conservation(), Ok(()));
+    assert_eq!(validate_settings_with(&w.settings, &w.catalogue), Ok(()));
+    let mut bad = w.settings.clone();
+    bad.corpse_goods[0].good = "body".into();
+    assert!(matches!(validate_settings_with(&bad, &w.catalogue), Err(DataError::UnknownKey { file: "settings", .. })));
+}
