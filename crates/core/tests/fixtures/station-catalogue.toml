@@ -148,3 +148,44 @@ key = "toilet"
 accepts = ["waste"]
 users = 1
 output_cap = 20.0
+
+[[good]]
+key = "ice"
+weight = 1.0
+
+[[good]]
+key = "ore"
+weight = 1.0
+
+[[good]]
+key = "rare_earth"
+weight = 1.0
+
+[[object]]
+key = "mining_probe"
+input_cap = 20.0
+output_cap = 50.0
+repair = [{ good = "parts", qty = 2.0 }]
+[[object.process]]
+minutes = 360
+inputs = [{ good = "hydrogen", qty = 2.0 }]
+outputs = [{ good = "ice", qty = 8.0 }]
+[[object.process]]
+minutes = 360
+inputs = [{ good = "hydrogen", qty = 2.0 }]
+outputs = [{ good = "ore", qty = 6.0 }]
+[[object.process]]
+minutes = 360
+inputs = [{ good = "hydrogen", qty = 2.0 }]
+outputs = [{ good = "rare_earth", qty = 1.0 }]
+
+[[object]]
+key = "workbench"
+
+[[recipe]]
+key = "make_parts"
+minutes = 60
+at = "workbench"
+power = 0.3
+inputs = [{ good = "ore", qty = 2.0 }]
+outputs = [{ good = "parts", qty = 1.0 }]

@@ -90,8 +90,23 @@ pub fn place_of(w: &World, a: AgentId, action: &Action) -> Option<Pos> {
         Action::Operate { switch: Switch::Room(room), .. } => room_switch(w, a, room),
         Action::Put { into: Some(object), .. } | Action::Take { from: Some(object), .. } => at(object),
         Action::Put { into: None, .. } | Action::Take { from: None, .. } => None,
-        Action::Gather { .. } | Action::Craft { .. } | Action::Consume { .. } | Action::Rest { .. } | Action::Wait { .. } => None,
+        Action::Craft { recipe } => machine_for(w, a, recipe).and_then(at),
+        Action::Gather { .. } | Action::Consume { .. } | Action::Rest { .. } | Action::Wait { .. } => None,
     }
+}
+
+/// The object a recipe tied to a kind of machine would be made at: the nearest one the agent knows
+/// of that is in working order and has a free place. None for a recipe made anywhere, or if there is none.
+pub fn machine_for(w: &World, a: AgentId, recipe: RecipeId) -> Option<ObjectId> {
+    let kind = w.catalogue.recipes.get(recipe.index())?.at?;
+    w.visible_objects_with_distance(a)
+        .into_iter()
+        .filter(|(o, _)| {
+            let obj = &w.objects[o.index()];
+            obj.kind == kind && obj.condition > 0.0 && has_free_place(w, *o)
+        })
+        .min_by_key(|(o, d)| (*d, *o))
+        .map(|(o, _)| o)
 }
 
 /// Where a room's switch is: at any of its doors. The agent's own tile if it stands at one,
@@ -198,7 +213,12 @@ fn possible(w: &World, a: AgentId, action: &Action) -> bool {
         }
         Action::Gather { source } => w.visible_sources(a).any(|s| s.id == source) && w.settings.carry_capacity - w.carried_weight(a) > NO_ROOM,
         Action::Craft { recipe } => match w.catalogue.recipes.get(recipe.index()) {
-            Some(def) => agent.known_recipes.contains(&recipe) && def.inputs.iter().all(|(g, q)| agent.holdings[g.index()] >= *q),
+            Some(def) => {
+                agent.known_recipes.contains(&recipe)
+                    && def.inputs.iter().all(|(g, q)| agent.holdings[g.index()] >= *q)
+                    && (def.at.is_none() || machine_for(w, a, recipe).is_some())
+                    && (def.power <= 0.0 || w.grid_up)
+            }
             None => false,
         },
         Action::Consume { good } => match w.catalogue.goods.get(good.index()) {
@@ -248,6 +268,10 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) -> Minutes {
     let mut takes = duration(w, action);
     match *action {
         Action::Craft { recipe } => {
+            // At a machine, the crafter uses it for the time, which wears it.
+            if let Some(machine) = machine_for(w, a, recipe) {
+                w.objects[machine.index()].users.push(a);
+            }
             let inputs = w.catalogue.recipes[recipe.index()].inputs.clone();
             for (good, qty) in inputs {
                 let held = &mut w.agents[a.index()].holdings[good.index()];
@@ -331,6 +355,11 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             Outcome::Got { good, qty }
         }
         Action::Craft { recipe } => {
+            if w.catalogue.recipes[recipe.index()].at.is_some() {
+                for o in &mut w.objects {
+                    o.users.retain(|u| *u != a);
+                }
+            }
             let skill = w.agents[a.index()].skills.recipes[recipe.index()];
             let failed = rng.random::<f64>() < fail_chance(w.settings.fail_chance_base, w.settings.fail_chance_min, skill);
             if failed {

@@ -255,6 +255,12 @@ pub struct RecipeDef {
     pub minutes: u32,
     pub inputs: Vec<(GoodId, Qty)>,
     pub outputs: Vec<(GoodId, Qty)>,
+    /// The kind of object the recipe is made at; none for anywhere.
+    #[serde(default)]
+    pub at: Option<ObjectTypeId>,
+    /// Power it needs; above 0 it can only be made while the grid is up.
+    #[serde(default)]
+    pub power: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -408,6 +414,9 @@ struct RawRecipe {
     inputs: Vec<RawAmount>,
     #[serde(default)]
     outputs: Vec<RawAmount>,
+    at: Option<String>,
+    #[serde(default)]
+    power: f64,
 }
 
 #[derive(Deserialize)]
@@ -550,7 +559,10 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         }
         let inputs = resolve_amounts(F, &entry, &r.inputs, &goods)?;
         let outputs = resolve_amounts(F, &entry, &r.outputs, &goods)?;
-        recipes.push(RecipeDef { key: r.key.clone(), minutes: r.minutes, inputs, outputs });
+        if !ok_rate(r.power) {
+            return Err(invalid(F, entry, "power must be a non-negative number"));
+        }
+        recipes.push(RecipeDef { key: r.key.clone(), minutes: r.minutes, inputs, outputs, at: None, power: r.power });
     }
 
     let mut objects: Vec<ObjectTypeDef> = Vec::with_capacity(raw.object.len());
@@ -607,6 +619,12 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
     }
     if objects.len() > u16::MAX as usize {
         return Err(invalid(F, "object", "too many object types"));
+    }
+    for (r, def) in raw.recipe.iter().zip(recipes.iter_mut()) {
+        if let Some(key) = &r.at {
+            let id = objects.iter().position(|o| o.key == *key).map(|i| ObjectTypeId(i as u16));
+            def.at = Some(id.ok_or_else(|| DataError::UnknownKey { file: F, entry: format!("recipe {}", r.key), key: key.clone() })?);
+        }
     }
 
     Ok(Catalogue { needs, goods, recipes, objects })

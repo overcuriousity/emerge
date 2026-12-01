@@ -413,3 +413,95 @@ fn a_dead_agent_s_goods_and_body_lie_where_it_died() {
     bad.corpse_goods[0].good = "body".into();
     assert!(matches!(validate_settings_with(&bad, &w.catalogue), Err(DataError::UnknownKey { file: "settings", .. })));
 }
+
+// ---------------------------------------------------------------- Task 7: the probe and machine recipes
+
+fn with_probe(hydrogen: f64, edit: impl FnOnce(&mut Catalogue)) -> World {
+    station(|cat, sc| {
+        place(cat, sc, "mining_probe", 7, 3, &[("hydrogen", hydrogen)]);
+        edit(cat);
+    })
+}
+
+#[test]
+fn a_probe_brings_each_raw_good_in_turn() {
+    let mut w = with_probe(6.0, |_| {});
+    let probe = object_of(&w, "mining_probe");
+    let (ice, ore, rare) = (good(&w.catalogue, "ice"), good(&w.catalogue, "ore"), good(&w.catalogue, "rare_earth"));
+    let mut r = rng();
+    let out = |w: &World| (w.objects[probe.index()].outputs[ice.index()], w.objects[probe.index()].outputs[ore.index()], w.objects[probe.index()].outputs[rare.index()]);
+    tick_to(&mut w, 360, &mut r);
+    assert_eq!(out(&w), (Qty::units(8), Qty::ZERO, Qty::ZERO));
+    tick_to(&mut w, 720, &mut r);
+    assert_eq!(out(&w), (Qty::units(8), Qty::units(6), Qty::ZERO));
+    tick_to(&mut w, 1080, &mut r);
+    assert_eq!(out(&w), (Qty::units(8), Qty::units(6), Qty::units(1)));
+    assert_eq!(w.check_conservation(), Ok(()));
+}
+
+#[test]
+fn a_probe_can_come_back_damaged_but_never_vanishes() {
+    let mut w = with_probe(10.0, |cat| {
+        let probe = cat.object("mining_probe").unwrap();
+        for p in &mut cat.objects[probe.index()].processes {
+            p.damage_chance = 1.0;
+            p.damage = 0.3;
+        }
+    });
+    let probe = object_of(&w, "mining_probe");
+    let mut r = rng();
+    tick_to(&mut w, 360, &mut r);
+    assert!((w.objects[probe.index()].condition - 0.7).abs() < 1e-9);
+    let events = tick_to(&mut w, 5 * 360 + 10, &mut r);
+    assert_eq!(w.objects[probe.index()].condition, 0.0);
+    assert!(w.objects.iter().any(|o| o.id == probe));
+    assert!(events.contains(&InfraEvent::Stopped { object: probe, why: Stop::WornOut }), "{events:?}");
+}
+
+#[test]
+fn no_random_number_is_drawn_for_processes_without_risk() {
+    let mut w = with_probe(6.0, |_| {});
+    let mut r = rng();
+    let events = tick_to(&mut w, 2 * DAY, &mut r);
+    assert!(events.iter().any(|e| matches!(e, InfraEvent::Produced { .. })));
+    assert_eq!(r, rng(), "the generator was drawn from");
+}
+
+#[test]
+fn a_recipe_tied_to_a_machine_needs_that_machine() {
+    let make = |bench: bool| {
+        let mut w = build_station_with(1, BrainKind::Random, |cat, sc, _| {
+            sc.known_recipes.push(cat.recipe("make_parts").unwrap());
+            if bench {
+                place(cat, sc, "workbench", 2, 2, &[]);
+            }
+        })
+        .world;
+        w.settings.fail_chance_base = 0.0;
+        w.settings.fail_chance_min = 0.0;
+        let ore = good(&w.catalogue, "ore");
+        w.agents[0].holdings[ore.index()] = Qty::units(2);
+        w.ledger.add_inflow(ore, Qty::units(2));
+        w
+    };
+    let craft = Action::Craft { recipe: make(false).catalogue.recipe("make_parts").unwrap() };
+    let w = make(false);
+    assert!(!is_legal(&w, AgentId(0), &craft));
+    assert!(!candidates(&w, AgentId(0)).contains(&craft));
+
+    let mut w = make(true);
+    assert!(candidates(&w, AgentId(0)).contains(&craft));
+    assert_eq!(place_of(&w, AgentId(0), &craft), Some(at(2, 2)));
+    w.agents[0].pos = at(2, 2);
+    let bench = object_of(&w, "workbench");
+    let took = start(&mut w, AgentId(0), &craft);
+    assert_eq!(w.objects[bench.index()].users, vec![AgentId(0)], "in use while crafting, so it wears");
+    finish(&mut w, AgentId(0), &craft, took, &mut rng());
+    assert!(w.objects[bench.index()].users.is_empty());
+    assert_eq!(w.agents[0].holdings[good(&w.catalogue, "parts").index()], Qty::units(1));
+    assert_eq!(w.check_conservation(), Ok(()));
+
+    let mut w = make(true);
+    w.grid_up = false;
+    assert!(!is_legal(&w, AgentId(0), &craft), "it needs power");
+}
