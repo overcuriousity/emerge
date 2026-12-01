@@ -16,12 +16,12 @@ use crate::world::SimRng;
 /// How many steps ahead an agent of this IQ looks.
 pub fn search_depth(iq: f64, s: &Settings) -> usize {
     let steps = 1.0 + ((iq - s.search_iq_floor) / s.search_iq_step).floor();
-    steps.clamp(1.0, s.search_depth_max as f64) as usize
+    (steps.clamp(1.0, s.search_depth_max as f64) as usize).max(1)
 }
 
 /// How many sequences it keeps in mind at each step.
 pub fn search_width(iq: f64, s: &Settings) -> usize {
-    2 * search_depth(iq, s) + 2
+    s.search_width_per_depth * search_depth(iq, s) + s.search_width_base
 }
 
 /// The relative error of its estimates, as a standard deviation.
@@ -59,8 +59,10 @@ struct Node {
 pub fn search(obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings, rng: &mut SimRng) -> Vec<Scored> {
     let depth = search_depth(obs.traits.iq, s);
     let width = search_width(obs.traits.iq, s);
-    // The settings are validated, so the deviation is finite and not negative.
-    let noise = Normal::new(0.0, estimate_noise_sd(obs.traits.iq, s)).expect("validated settings");
+    // An agent whose IQ is not a number gets the largest error rather than a crash.
+    let sd = estimate_noise_sd(obs.traits.iq, s);
+    let sd = if sd.is_finite() && sd >= 0.0 { sd } else { s.noise_max };
+    let noise = Normal::new(0.0, sd).unwrap_or_else(|_| Normal::new(0.0, 0.0).expect("zero deviation is valid"));
 
     let mut found = 0;
     let mut extend = |from: &[Action], state: &Observation, steps: &[Action], rng: &mut SimRng| -> Vec<Node> {
@@ -218,6 +220,19 @@ pub struct Routine {
     pub runs: u32,
 }
 
+/// How many decisions were made in each way. This is what makes the brain's habits visible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionCounts {
+    /// Repeated the routine used last, without looking further.
+    pub habit: u64,
+    /// Looked, and a remembered routine beat what the search found.
+    pub known: u64,
+    /// Looked, and went with what the search found.
+    pub searched: u64,
+    /// Tried a random sequence.
+    pub experiment: u64,
+}
+
 /// The first brain: it searches a few steps ahead, remembers what paid off, sticks with what
 /// is good enough, and tries something new when it is doing badly.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -228,13 +243,19 @@ pub struct ReadableBrain {
     pub beliefs: Beliefs,
     /// The routine used last, as an index into `routines`.
     pub last: Option<usize>,
+    pub made: DecisionCounts,
     catalogue: Catalogue,
     settings: Settings,
 }
 
 impl ReadableBrain {
     pub fn new(cat: &Catalogue, s: &Settings) -> ReadableBrain {
-        ReadableBrain { routines: Vec::new(), aspiration: 0.0, beliefs: Beliefs::new(cat, s), last: None, catalogue: cat.clone(), settings: s.clone() }
+        ReadableBrain { routines: Vec::new(), aspiration: 0.0, beliefs: Beliefs::new(cat, s), last: None, made: DecisionCounts::default(), catalogue: cat.clone(), settings: s.clone() }
+    }
+
+    /// Whether this brain was built for the given catalogue and settings.
+    pub fn fits(&self, cat: &Catalogue, s: &Settings) -> bool {
+        self.catalogue == *cat && self.settings == *s
     }
 
     /// A random sequence of things that can be done, for trying something new.
@@ -299,6 +320,7 @@ impl Brain for ReadableBrain {
         if rng.random::<f64>() < s.experiment_base + s.experiment_urgency_gain * how_badly_off
             && let Some(actions) = self.experiment(obs, candidates, rng)
         {
+            self.made.experiment += 1;
             return Choice::Plan(actions);
         }
 
@@ -310,15 +332,24 @@ impl Brain for ReadableBrain {
             && habit.mean_rate >= self.aspiration
             && can_do(habit)
         {
-            return Choice::Plan(habit.actions.clone());
+            let actions = habit.actions.clone();
+            self.made.habit += 1;
+            return Choice::Plan(actions);
         }
 
         // Otherwise look: what a fresh search finds, against what is already known to work.
         let found = search(obs, candidates, &self.catalogue, s, rng).swap_remove(0);
         let known = self.routines.iter().filter(|r| can_do(r)).max_by(|a, b| a.mean_rate.total_cmp(&b.mean_rate));
         match known {
-            Some(routine) if routine.mean_rate > found.rate => Choice::Plan(routine.actions.clone()),
-            _ => Choice::Plan(found.actions),
+            Some(routine) if routine.mean_rate > found.rate => {
+                let actions = routine.actions.clone();
+                self.made.known += 1;
+                Choice::Plan(actions)
+            }
+            _ => {
+                self.made.searched += 1;
+                Choice::Plan(found.actions)
+            }
         }
     }
 
@@ -424,6 +455,28 @@ mod routine_tests {
         b.last = Some(0);
         b.aspiration = 0.1;
         assert_eq!(b.decide(&o, &options(&o, &cat, &s), &mut rng(1)), Choice::Plan(vec![REST_60]));
+    }
+
+    #[test]
+    fn the_brain_counts_how_each_decision_was_made() {
+        let (cat, s) = (catalogue(), settings());
+        let mut b = brain();
+        let o = obs_with(&[0.6, 0.6, 0.6, 0.6, 0.6]);
+        b.decide(&o, &options(&o, &cat, &s), &mut rng(1));
+        assert_eq!(b.made, DecisionCounts { searched: 1, ..Default::default() });
+        b.routines.push(Routine { actions: vec![REST_60], mean_rate: 99.0, runs: 3 });
+        b.decide(&o, &options(&o, &cat, &s), &mut rng(1));
+        assert_eq!(b.made.known, 1);
+        b.last = Some(0);
+        b.decide(&o, &options(&o, &cat, &s), &mut rng(1));
+        assert_eq!(b.made.habit, 1);
+        let mut desperate = ReadableBrain::new(&cat, &{
+            let mut s2 = settings();
+            s2.experiment_base = 1.0;
+            s2
+        });
+        desperate.decide(&o, &options(&o, &cat, &s), &mut rng(1));
+        assert_eq!(desperate.made.experiment, 1);
     }
 
     #[test]

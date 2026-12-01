@@ -46,3 +46,13 @@ risk_caution_base = 1.5
 # Goods in hand count toward how well off an agent judges itself, at this share of what they
 # would do for its needs if used now.
 held_value_share = 0.5
+
+# Mean of eq, risk_appetite and scruples.
+trait_mean = 0.5
+# Sequences the search keeps per step: per_depth x depth + base.
+search_width_per_depth = 2
+search_width_base = 2
+# The most of a good used up in one consume, in units.
+consume_max_units = 1.0
+# Needs up to this Maslow level count as survival needs when reserves are judged.
+survival_level = 1

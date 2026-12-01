@@ -1,0 +1,19 @@
+# FROZEN COPY for unit tests. Tuning happens in /data and /scenarios; do not edit this to tune.
+# Stage 1 harness: 20 agents, no space. Sources stand in for machines and refill by themselves.
+
+agents = 20
+start_fill = 0.8
+known_recipes = ["cook"]
+endowment = [{ good = "water", qty = 2.0 }, { good = "plants", qty = 2.0 }]
+
+[[source]]
+good = "water"
+per_day = 120.0
+cap = 60.0
+start = 60.0
+
+[[source]]
+good = "plants"
+per_day = 80.0
+cap = 40.0
+start = 40.0

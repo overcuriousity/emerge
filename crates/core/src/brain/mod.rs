@@ -52,10 +52,7 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         })
         .collect();
     let sources = w
-        .sources
-        .iter()
-        .filter(|s| s.owner.is_none_or(|o| o == a))
-        .take(w.settings.max_observed_sources)
+        .visible_sources(a)
         .map(|s| SourceView { id: s.id, good: s.good, stock: w.source_stock_at(s.id, w.now) })
         .collect();
     Observation {

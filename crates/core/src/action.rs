@@ -5,7 +5,7 @@
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::units::{AgentId, GoodId, Minutes, Qty, RecipeId, SourceId};
+use crate::units::{AgentId, GoodId, Minutes, NO_ROOM, Qty, RecipeId, SourceId};
 use crate::world::{SimRng, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,14 +25,11 @@ pub enum Outcome {
     Failed,
 }
 
-/// Below this free carry weight an agent counts as fully loaded.
-const NO_ROOM: f64 = 1e-9;
-
 /// Every action physically open to the agent now, in a fixed order: Gather by source,
 /// Craft by recipe, Consume by good, Rest by option, then one Wait. Never empty.
 pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
     let mut out = Vec::new();
-    let all = w.sources.iter().map(|s| Action::Gather { source: s.id });
+    let all = w.visible_sources(a).map(|s| Action::Gather { source: s.id });
     let all = all.chain((0..w.catalogue.recipes.len()).map(|i| Action::Craft { recipe: RecipeId(i as u16) }));
     let all = all.chain((0..w.catalogue.goods.len()).map(|i| Action::Consume { good: GoodId(i as u16) }));
     let all = all.chain(w.settings.rest_options_minutes.iter().map(|m| Action::Rest { minutes: *m }));
@@ -44,10 +41,7 @@ pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
 pub fn is_legal(w: &World, a: AgentId, action: &Action) -> bool {
     let agent = &w.agents[a.index()];
     match *action {
-        Action::Gather { source } => match w.sources.get(source.0 as usize) {
-            Some(src) => src.owner.is_none_or(|o| o == a) && w.settings.carry_capacity - w.carried_weight(a) > NO_ROOM,
-            None => false,
-        },
+        Action::Gather { source } => w.visible_sources(a).any(|s| s.id == source) && w.settings.carry_capacity - w.carried_weight(a) > NO_ROOM,
         Action::Craft { recipe } => match w.catalogue.recipes.get(recipe.index()) {
             Some(def) => agent.known_recipes.contains(&recipe) && def.inputs.iter().all(|(g, q)| agent.holdings[g.index()] >= *q),
             None => false,
@@ -82,13 +76,14 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) {
             let inputs = w.catalogue.recipes[recipe.index()].inputs.clone();
             for (good, qty) in inputs {
                 let held = &mut w.agents[a.index()].holdings[good.index()];
-                *held = held.saturating_sub(qty);
-                w.ledger.add_outflow(good, qty);
+                let removed = qty.min(*held);
+                *held = held.saturating_sub(removed);
+                w.ledger.add_outflow(good, removed);
             }
         }
         Action::Consume { good } => {
             let agent = &mut w.agents[a.index()];
-            let amount = consume_amount(&w.catalogue.goods[good.index()].effects, &agent.needs.fill, agent.holdings[good.index()]);
+            let amount = consume_amount(&w.catalogue.goods[good.index()].effects, &agent.needs.fill, agent.holdings[good.index()], w.settings.consume_max_units);
             agent.holdings[good.index()] = agent.holdings[good.index()].saturating_sub(amount);
             agent.consuming = amount;
             w.ledger.add_outflow(good, amount);
@@ -97,15 +92,15 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) {
     }
 }
 
-/// How much of a good an agent uses up in one consume: at most one unit, at most what it holds,
+/// How much of a good an agent uses up in one consume: at most `max_units`, at most what it holds,
 /// and no more than it takes to fill the emptiest need the good serves.
-pub fn consume_amount(effects: &[(crate::units::NeedId, f64)], needs: &[f64], held: Qty) -> Qty {
+pub fn consume_amount(effects: &[(crate::units::NeedId, f64)], needs: &[f64], held: Qty, max_units: f64) -> Qty {
     let wanted = effects
         .iter()
         .filter(|(_, fill)| *fill > 0.0)
         .map(|(need, fill)| (1.0 - needs[need.index()]).max(0.0) / fill)
         .fold(0.0, f64::max);
-    Qty::from_f64(wanted).min(Qty::UNIT).min(held)
+    Qty::from_f64(wanted).min(Qty::from_f64(max_units)).min(held)
 }
 
 /// The chance that a gather or craft fails, given the skill it uses.

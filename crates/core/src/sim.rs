@@ -144,9 +144,54 @@ impl Simulation {
         serde_json::to_vec(self).expect("simulation state serialises")
     }
 
-    pub fn load(bytes: &[u8]) -> Result<Simulation, serde_json::Error> {
-        serde_json::from_slice(bytes)
+    /// Reads a saved run and checks that its parts fit together, so that a damaged or
+    /// hand-edited file is reported instead of crashing the run later.
+    pub fn load(bytes: &[u8]) -> Result<Simulation, LoadError> {
+        let sim: Simulation = serde_json::from_slice(bytes)?;
+        let w = &sim.world;
+        crate::data::validate_settings(&w.settings)?;
+        let n = w.agents.len();
+        let bad = |what: &str| Err(LoadError::Inconsistent(what.to_string()));
+        if sim.brains.len() != n || sim.courses.len() != n {
+            return bad("the numbers of agents, brains and plans differ");
+        }
+        let (goods, recipes, needs) = (w.catalogue.goods.len(), w.catalogue.recipes.len(), w.catalogue.needs.len());
+        if w.ledger.inflow.len() != goods || w.ledger.outflow.len() != goods {
+            return bad("the goods ledger does not match the catalogue");
+        }
+        for (i, agent) in w.agents.iter().enumerate() {
+            if agent.id.index() != i || agent.holdings.len() != goods || agent.skills.recipes.len() != recipes || agent.needs.fill.len() != needs {
+                return bad("an agent does not match the catalogue");
+            }
+            if agent.known_recipes.iter().any(|r| r.index() >= recipes) {
+                return bad("an agent knows a recipe that does not exist");
+            }
+        }
+        if w.sources.iter().enumerate().any(|(i, s)| s.id.0 as usize != i || s.good.index() >= goods) {
+            return bad("a source does not match the catalogue");
+        }
+        if sim.queue.iter().any(|Reverse((_, _, id))| id.index() >= n) {
+            return bad("the wake-up queue names an agent that does not exist");
+        }
+        for brain in &sim.brains {
+            if let AnyBrain::Readable(b) = brain
+                && !b.fits(&w.catalogue, &w.settings)
+            {
+                return bad("a brain was built for a different catalogue or settings");
+            }
+        }
+        Ok(sim)
     }
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum LoadError {
+    #[error("not a saved run: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("the saved settings are invalid: {0}")]
+    Settings(#[from] crate::data::DataError),
+    #[error("the saved run does not fit together: {0}")]
+    Inconsistent(String),
 }
 
 /// A brain's answer as a non-empty list of actions whose first is legal.

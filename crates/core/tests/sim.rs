@@ -140,3 +140,81 @@ fn a_brain_that_never_objects_has_its_plan_followed_to_the_end() {
     assert_eq!(mine, long_rest);
     assert_eq!(v.decisions.iter().filter(|d| d.observation.agent == AgentId(0)).count(), 1);
 }
+
+#[test]
+fn saving_a_loaded_run_gives_the_same_bytes() {
+    let mut s = build(4, BrainKind::Readable);
+    s.run_until(Minutes(20 * DAY), &mut NullSink);
+    let saved = s.save();
+    assert_eq!(Simulation::load(&saved).unwrap().save(), saved);
+}
+
+#[test]
+fn save_and_load_continue_identically_with_readable_brains() {
+    let mut straight = build(5, BrainKind::Readable);
+    let mut h1 = HashSink::default();
+    straight.run_until(Minutes(50 * DAY), &mut h1);
+    let mut first = build(5, BrainKind::Readable);
+    let mut h2 = HashSink::default();
+    first.run_until(Minutes(25 * DAY), &mut h2);
+    let mut resumed = Simulation::load(&first.save()).unwrap();
+    resumed.run_until(Minutes(50 * DAY), &mut h2);
+    assert_eq!(h1.hash, h2.hash);
+}
+
+#[test]
+fn a_save_file_that_does_not_fit_together_is_an_error_not_a_panic() {
+    let mut s = build(1, BrainKind::Readable);
+    s.run_until(Minutes(DAY), &mut NullSink);
+    let good: serde_json::Value = serde_json::from_slice(&s.save()).unwrap();
+    let broken = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut v = good.clone();
+        edit(&mut v);
+        Simulation::load(&serde_json::to_vec(&v).unwrap())
+    };
+    assert!(broken(&|_| {}).is_ok());
+    assert!(broken(&|v| v["brains"].as_array_mut().unwrap().truncate(3)).is_err());
+    assert!(broken(&|v| v["courses"].as_array_mut().unwrap().truncate(3)).is_err());
+    assert!(broken(&|v| v["world"]["agents"][0]["holdings"].as_array_mut().unwrap().clear()).is_err());
+    assert!(broken(&|v| v["world"]["settings"]["wait_minutes"] = 0.into()).is_err());
+    assert!(Simulation::load(b"not json").is_err());
+}
+
+#[test]
+fn candidates_refer_only_to_sources_the_brain_is_shown() {
+    let s = build_with(1, BrainKind::Random, |sc, _| {
+        let src = sc.sources[0].clone();
+        for _ in 0..20 {
+            sc.sources.push(src.clone());
+        }
+    });
+    let shown: Vec<SourceId> = observe(&s.world, AgentId(0)).sources.iter().map(|v| v.id).collect();
+    let offered: Vec<SourceId> = candidates(&s.world, AgentId(0)).iter().filter_map(|a| if let Action::Gather { source } = a { Some(*source) } else { None }).collect();
+    assert_eq!(shown.len(), 8);
+    assert_eq!(offered, shown);
+}
+
+#[test]
+fn trait_mean_and_consume_limit_come_from_settings() {
+    let s = build_with(1, BrainKind::Random, |_, settings| {
+        settings.trait_mean = 0.9;
+        settings.trait_sd = 0.0;
+        settings.consume_max_units = 0.5;
+    });
+    assert!(s.world.agents.iter().all(|a| a.traits.eq == 0.9 && a.traits.scruples == 0.9));
+    let mut w = s.world.clone();
+    w.agents[0].needs.fill[0] = 0.0;
+    start(&mut w, AgentId(0), &Action::Consume { good: GoodId(0) });
+    assert_eq!(w.agents[0].holdings[0], Qty(1500));
+}
+
+#[test]
+fn search_width_and_survival_level_come_from_settings() {
+    let mut s = build(1, BrainKind::Random);
+    s.world.settings.search_width_per_depth = 3;
+    s.world.settings.search_width_base = 1;
+    assert_eq!(colony_core::brain::readable::search_width(100.0, &s.world.settings), 10);
+    assert!(s.world.reserve_fill(AgentId(0), NeedId(3)) < 1.0);
+    s.world.settings.survival_level = 0;
+    assert_eq!(s.world.reserve_fill(AgentId(0), NeedId(3)), 1.0);
+}

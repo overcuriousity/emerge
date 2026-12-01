@@ -100,7 +100,7 @@ impl World {
 
         // Settings are validated to be non-negative and finite, so these cannot fail.
         let iq = Normal::new(settings.iq_mean, settings.iq_sd).expect("validated settings");
-        let other = Normal::new(0.5, settings.trait_sd).expect("validated settings");
+        let other = Normal::new(settings.trait_mean, settings.trait_sd).expect("validated settings");
 
         let mut agents = Vec::with_capacity(scenario.agents as usize);
         for i in 0..scenario.agents {
@@ -178,6 +178,12 @@ impl World {
         src.stock.saturating_add(produced).min(src.cap.max(src.stock))
     }
 
+    /// The sources an agent is aware of: the first `max_observed_sources` it may use, by ID.
+    /// Both what a brain is shown and what it is offered are drawn from this, so the two agree.
+    pub fn visible_sources(&self, a: AgentId) -> impl Iterator<Item = &Source> {
+        self.sources.iter().filter(move |s| s.owner.is_none_or(|o| o == a)).take(self.settings.max_observed_sources)
+    }
+
     pub fn carried_weight(&self, a: AgentId) -> f64 {
         let agent = &self.agents[a.index()];
         agent.holdings.iter().zip(&self.catalogue.goods).map(|(q, g)| q.as_f64() * g.weight).sum()
@@ -185,7 +191,7 @@ impl World {
 
     /// How full a reserve need is: days of supply of the scarcest survival need, against the target.
     pub fn reserve_fill(&self, a: AgentId, need: NeedId) -> f64 {
-        reserve_fill(&self.agents[a.index()].holdings, need, &self.catalogue)
+        reserve_fill(&self.agents[a.index()].holdings, need, &self.catalogue, &self.settings)
     }
 
     /// Every good that ever entered and has not left must be held by someone or sit in a source.
@@ -203,11 +209,11 @@ impl World {
 }
 
 /// Shared by the world and by a brain's forecast, which only has holdings to go on.
-pub fn reserve_fill(holdings: &[Qty], need: NeedId, cat: &Catalogue) -> f64 {
+pub fn reserve_fill(holdings: &[Qty], need: NeedId, cat: &Catalogue, s: &Settings) -> f64 {
     let target_days = cat.needs[need.index()].target_days;
     let mut scarcest: Option<f64> = None;
     for (i, def) in cat.needs.iter().enumerate() {
-        if def.kind != NeedKind::Drain || def.level != 1 || def.drain_per_day <= 0.0 {
+        if def.kind != NeedKind::Drain || def.level > s.survival_level || def.drain_per_day <= 0.0 {
             continue;
         }
         let mut supply = 0.0;

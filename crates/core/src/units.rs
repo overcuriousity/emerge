@@ -36,6 +36,9 @@ impl Qty {
     }
 }
 
+/// Below this free carry weight an agent counts as fully loaded. A numerical guard, not a tuning value.
+pub const NO_ROOM: f64 = 1e-9;
+
 /// A point in time or a duration, in game minutes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Serialize, Deserialize)]
 pub struct Minutes(pub u64);

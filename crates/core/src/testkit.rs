@@ -1,10 +1,12 @@
 //! Helpers shared by unit tests. Compiled only for tests.
+//!
+//! They load a frozen copy of the data files, so that tuning the shipped ones never breaks a unit test.
 
 use crate::data::*;
 
-pub const SETTINGS: &str = include_str!("../../../data/settings.toml");
-pub const CATALOGUE: &str = include_str!("../../../data/catalogue.toml");
-pub const HARNESS: &str = include_str!("../../../scenarios/harness.toml");
+pub const SETTINGS: &str = include_str!("../tests/fixtures/settings.toml");
+pub const CATALOGUE: &str = include_str!("../tests/fixtures/catalogue.toml");
+pub const HARNESS: &str = include_str!("../tests/fixtures/scenario.toml");
 
 pub fn settings() -> Settings {
     parse_settings(SETTINGS).unwrap()

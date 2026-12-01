@@ -5,10 +5,8 @@ use crate::action::{Action, consume_amount, fail_chance};
 use crate::brain::Observation;
 use crate::data::{Catalogue, NeedKind, Settings};
 use crate::needs::Needs;
-use crate::units::{GoodId, Minutes, NeedId, Qty, RecipeId};
+use crate::units::{GoodId, Minutes, NO_ROOM, NeedId, Qty, RecipeId};
 use crate::world::reserve_fill;
-
-const NO_ROOM: f64 = 1e-9;
 
 fn minutes_of(action: &Action, cat: &Catalogue, s: &Settings) -> u64 {
     let m = match *action {
@@ -70,7 +68,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
             *sk = (*sk + s.skill_gain_per_use).min(1.0);
         }
         Action::Consume { good } => {
-            let amount = consume_amount(&cat.goods[good.index()].effects, &obs.needs, out.holdings[good.index()]);
+            let amount = consume_amount(&cat.goods[good.index()].effects, &obs.needs, out.holdings[good.index()], s.consume_max_units);
             out.holdings[good.index()] = out.holdings[good.index()].saturating_sub(amount);
             for (need, fill) in &cat.goods[good.index()].effects {
                 needs.add(*need, fill * amount.as_f64());
@@ -83,7 +81,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
     out.needs = needs.fill;
     for (i, def) in cat.needs.iter().enumerate() {
         if def.kind == NeedKind::Reserve {
-            out.needs[i] = reserve_fill(&out.holdings, NeedId(i as u16), cat);
+            out.needs[i] = reserve_fill(&out.holdings, NeedId(i as u16), cat, s);
         }
     }
     let carried: f64 = out.holdings.iter().zip(&cat.goods).map(|(q, g)| q.as_f64() * g.weight).sum();

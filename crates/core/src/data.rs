@@ -61,11 +61,23 @@ pub struct Settings {
     pub noise_max: f64,
     pub risk_caution_base: f64,
     pub held_value_share: f64,
+    pub trait_mean: f64,
+    pub search_width_per_depth: usize,
+    pub search_width_base: usize,
+    pub consume_max_units: f64,
+    pub survival_level: u8,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
     const F: &str = "settings";
     let s: Settings = toml::from_str(text).map_err(|e| syntax(F, e))?;
+    validate_settings(&s)?;
+    Ok(s)
+}
+
+/// Checks settings that did not come through `parse_settings`, such as those in a saved run.
+pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
+    const F: &str = "settings";
     if s.level_weights.len() != 5 {
         return Err(invalid(F, "level_weights", "must have exactly five values"));
     }
@@ -89,6 +101,7 @@ pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
         ("noise_max", s.noise_max),
         ("risk_caution_base", s.risk_caution_base),
         ("held_value_share", s.held_value_share),
+        ("consume_max_units", s.consume_max_units),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
@@ -110,7 +123,18 @@ pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
     if s.rest_options_minutes.is_empty() || s.rest_options_minutes.contains(&0) {
         return Err(invalid(F, "rest_options_minutes", "needs at least one value, each at least 1"));
     }
-    Ok(s)
+    let finite = [
+        ("iq_mean", s.iq_mean),
+        ("search_iq_floor", s.search_iq_floor),
+        ("noise_iq_ceiling", s.noise_iq_ceiling),
+        ("trait_mean", s.trait_mean),
+    ];
+    for (name, value) in finite {
+        if !value.is_finite() {
+            return Err(invalid(F, name, "must be a finite number"));
+        }
+    }
+    Ok(())
 }
 
 // --------------------------------------------------------------- catalogue
@@ -318,6 +342,13 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         };
         let inputs = resolve(&r.inputs)?;
         let outputs = resolve(&r.outputs)?;
+        for side in [&inputs, &outputs] {
+            let mut goods: Vec<GoodId> = side.iter().map(|(g, _)| *g).collect();
+            goods.sort();
+            if goods.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(invalid(F, entry, "lists the same good twice on one side; give it once with the total"));
+            }
+        }
         recipes.push(RecipeDef { key: r.key.clone(), minutes: r.minutes, inputs, outputs });
     }
 

@@ -142,7 +142,8 @@ fn run(args: &RunArgs) -> Result<(), String> {
     }
 
     print_summary(&sim, &out.summary, args, from, seconds);
-    Ok(())
+    // A run whose goods do not add up is a failed run, so that sweeps can tell by the exit status.
+    sim.world.check_conservation().map_err(|e| format!("goods are not conserved: {e}"))
 }
 
 fn print_summary(sim: &Simulation, sum: &Summary, args: &RunArgs, from: Minutes, seconds: f64) {
@@ -172,6 +173,19 @@ fn print_summary(sim: &Simulation, sum: &Summary, args: &RunArgs, from: Minutes,
         .collect();
     if !routines.is_empty() {
         println!("routines         {:.1} per living agent", routines.iter().sum::<usize>() as f64 / routines.len() as f64);
+    }
+    let mut made = [0u64; 4];
+    for agent in w.agents.iter() {
+        if let AnyBrain::Readable(b) = sim.brain(agent.id) {
+            for (total, n) in made.iter_mut().zip([b.made.habit, b.made.known, b.made.searched, b.made.experiment]) {
+                *total += n;
+            }
+        }
+    }
+    let all: u64 = made.iter().sum();
+    if all > 0 {
+        let share = |n: u64| n as f64 * 100.0 / all as f64;
+        println!("decided by       habit {:.1}%, known routine {:.1}%, fresh search {:.1}%, experiment {:.1}%", share(made[0]), share(made[1]), share(made[2]), share(made[3]));
     }
     println!("events           {}", sum.events);
     println!("decisions        {}", sum.decisions);

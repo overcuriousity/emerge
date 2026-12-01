@@ -1,8 +1,14 @@
 use colony_core::*;
 
-const SETTINGS: &str = include_str!("../../../data/settings.toml");
-const CATALOGUE: &str = include_str!("../../../data/catalogue.toml");
-const HARNESS: &str = include_str!("../../../scenarios/harness.toml");
+mod common;
+use common::{CATALOGUE, HARNESS, SETTINGS, SHIPPED_CATALOGUE, SHIPPED_SCENARIO, SHIPPED_SETTINGS};
+
+#[test]
+fn the_files_a_user_runs_load() {
+    parse_settings(SHIPPED_SETTINGS).unwrap();
+    let c = parse_catalogue(SHIPPED_CATALOGUE).unwrap();
+    parse_scenario(SHIPPED_SCENARIO, &c).unwrap();
+}
 
 #[test]
 fn qty_is_exact_thousandths() {
@@ -14,7 +20,7 @@ fn qty_is_exact_thousandths() {
 }
 
 #[test]
-fn shipped_files_load() {
+fn fixture_files_load() {
     let s = parse_settings(SETTINGS).unwrap();
     let c = parse_catalogue(CATALOGUE).unwrap();
     let sc = parse_scenario(HARNESS, &c).unwrap();
@@ -70,4 +76,20 @@ fn an_empty_catalogue_is_rejected_by_name() {
         Err(DataError::Invalid { file, .. }) => assert_eq!(file, "catalogue"),
         other => panic!("expected Invalid, got {other:?}"),
     }
+}
+
+#[test]
+fn non_finite_settings_are_rejected() {
+    for key in ["iq_mean", "search_iq_floor", "noise_iq_ceiling", "trait_mean"] {
+        let line = SETTINGS.lines().find(|l| l.starts_with(&format!("{key} ="))).unwrap();
+        let bad = SETTINGS.replace(line, &format!("{key} = nan"));
+        assert!(matches!(parse_settings(&bad), Err(DataError::Invalid { file: "settings", .. })), "{key}");
+    }
+}
+
+#[test]
+fn a_recipe_listing_a_good_twice_is_rejected() {
+    let bad = CATALOGUE.replace("{ good = \"water\", qty = 0.5 }]", "{ good = \"water\", qty = 0.5 }, { good = \"water\", qty = 0.5 }]");
+    assert_ne!(bad, CATALOGUE);
+    assert!(matches!(parse_catalogue(&bad), Err(DataError::Invalid { file: "catalogue", .. })));
 }
