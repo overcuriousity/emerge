@@ -1,0 +1,195 @@
+//! Command line for the colony simulation: loads the data files, runs, and prints a summary.
+
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use colony_core::{
+    ACTION_NAMES, AnyBrain, BrainKind, DAY, DecisionRecord, Event, Minutes, Simulation, Sink, Summary, event_json, mean_dissatisfaction,
+    parse_catalogue, parse_scenario, parse_settings,
+};
+
+#[derive(Parser)]
+#[command(name = "colony", about = "Headless space colony simulation")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the simulation and print a summary.
+    Run(RunArgs),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum BrainArg {
+    Readable,
+    Random,
+}
+
+#[derive(clap::Args)]
+struct RunArgs {
+    #[arg(long, default_value = "data/settings.toml")]
+    settings: PathBuf,
+    #[arg(long, default_value = "data/catalogue.toml")]
+    catalogue: PathBuf,
+    #[arg(long, default_value = "scenarios/harness.toml")]
+    scenario: PathBuf,
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Days to simulate, counted from the start or from where a resumed run left off.
+    #[arg(long, default_value_t = 365)]
+    days: u64,
+    #[arg(long, value_enum, default_value = "readable")]
+    brain: BrainArg,
+    /// Write every event as one JSON object per line.
+    #[arg(long)]
+    events: Option<PathBuf>,
+    /// Write every decision (what the brain saw, its options, its choice) as one JSON object per line.
+    #[arg(long)]
+    decisions: Option<PathBuf>,
+    /// Save the whole state here when the run ends.
+    #[arg(long)]
+    save: Option<PathBuf>,
+    /// Continue from a saved state instead of starting fresh. The data files and seed are then ignored.
+    #[arg(long)]
+    resume: Option<PathBuf>,
+}
+
+/// Keeps the running summary and writes the optional line files.
+struct Output {
+    summary: Summary,
+    events: Option<BufWriter<File>>,
+    decisions: Option<BufWriter<File>>,
+    write_error: Option<std::io::Error>,
+}
+
+impl Output {
+    fn note(&mut self, result: std::io::Result<()>) {
+        if let Err(e) = result {
+            self.write_error.get_or_insert(e);
+        }
+    }
+}
+
+impl Sink for Output {
+    fn event(&mut self, e: &Event) {
+        self.summary.event(e);
+        if let Some(file) = &mut self.events {
+            let result = writeln!(file, "{}", event_json(e));
+            self.note(result);
+        }
+    }
+
+    fn decision(&mut self, d: &DecisionRecord) {
+        self.summary.decision(d);
+        if let Some(file) = &mut self.decisions {
+            let result = serde_json::to_writer(&mut *file, d).map_err(std::io::Error::from).and_then(|()| writeln!(file));
+            self.note(result);
+        }
+    }
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
+fn create(path: &Option<PathBuf>) -> Result<Option<BufWriter<File>>, String> {
+    match path {
+        Some(p) => File::create(p).map(|f| Some(BufWriter::new(f))).map_err(|e| format!("cannot write {}: {e}", p.display())),
+        None => Ok(None),
+    }
+}
+
+fn build(args: &RunArgs) -> Result<Simulation, String> {
+    if let Some(path) = &args.resume {
+        let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        return Simulation::load(&bytes).map_err(|e| format!("{} is not a saved run: {e}", path.display()));
+    }
+    let settings = parse_settings(&read(&args.settings)?).map_err(|e| format!("{} ({})", e, args.settings.display()))?;
+    let catalogue = parse_catalogue(&read(&args.catalogue)?).map_err(|e| format!("{} ({})", e, args.catalogue.display()))?;
+    let scenario = parse_scenario(&read(&args.scenario)?, &catalogue).map_err(|e| format!("{} ({})", e, args.scenario.display()))?;
+    let brain = match args.brain {
+        BrainArg::Readable => BrainKind::Readable,
+        BrainArg::Random => BrainKind::Random,
+    };
+    Ok(Simulation::new(settings, catalogue, &scenario, args.seed, brain))
+}
+
+fn run(args: &RunArgs) -> Result<(), String> {
+    let mut sim = build(args)?;
+    let mut out = Output { summary: Summary::default(), events: create(&args.events)?, decisions: create(&args.decisions)?, write_error: None };
+
+    let from = sim.world.now;
+    let until = Minutes(from.0.saturating_add(args.days.saturating_mul(DAY)));
+    let clock = Instant::now();
+    sim.run_until(until, &mut out);
+    let seconds = clock.elapsed().as_secs_f64();
+
+    let flushed = [out.events.as_mut().map(|f| f.flush()), out.decisions.as_mut().map(|f| f.flush())];
+    for result in flushed.into_iter().flatten() {
+        out.note(result);
+    }
+    if let Some(e) = out.write_error {
+        return Err(format!("writing output failed: {e}"));
+    }
+    if let Some(path) = &args.save {
+        fs::write(path, sim.save()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+
+    print_summary(&sim, &out.summary, args, from, seconds);
+    Ok(())
+}
+
+fn print_summary(sim: &Simulation, sum: &Summary, args: &RunArgs, from: Minutes, seconds: f64) {
+    let w = &sim.world;
+    match &args.resume {
+        Some(path) => println!("resumed from     {} (day {})", path.display(), from.0 / DAY),
+        None => println!("seed             {}", args.seed),
+    }
+    println!("simulated        {} days, now day {}", (w.now.0 - from.0) / DAY, w.now.0 / DAY);
+    println!("alive            {} of {}", sim.alive(), w.agents.len());
+    for (agent, at, cause) in &sum.deaths {
+        let cause = cause.map_or("unknown", |n| w.catalogue.needs[n.index()].key.as_str());
+        println!("  death          agent {} on day {} of {}", agent.0, at.0 / DAY, cause);
+    }
+    let shares = sum.action_shares();
+    let shares: Vec<String> = ACTION_NAMES.iter().zip(shares).map(|(name, share)| format!("{name} {:.1}%", share * 100.0)).collect();
+    println!("time spent       {}", shares.join(", "));
+    println!("dissatisfaction  {:.3} (mean of the living; 0 is content)", mean_dissatisfaction(sim));
+    let routines: Vec<usize> = w
+        .agents
+        .iter()
+        .filter(|a| a.alive)
+        .filter_map(|a| match sim.brain(a.id) {
+            AnyBrain::Readable(b) => Some(b.routines.len()),
+            _ => None,
+        })
+        .collect();
+    if !routines.is_empty() {
+        println!("routines         {:.1} per living agent", routines.iter().sum::<usize>() as f64 / routines.len() as f64);
+    }
+    println!("events           {}", sum.events);
+    println!("decisions        {}", sum.decisions);
+    println!("event hash       {:016x}", sum.hash);
+    println!("wall clock       {seconds:.2} s");
+    match w.check_conservation() {
+        Ok(()) => println!("conservation: ok"),
+        Err(e) => println!("conservation: FAILED: {e}"),
+    }
+}
+
+fn main() -> ExitCode {
+    let Command::Run(args) = Cli::parse().command;
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(2)
+        }
+    }
+}

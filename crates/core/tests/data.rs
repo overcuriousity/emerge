@@ -63,3 +63,11 @@ fn scenario_owner_index_must_exist() {
         Err(DataError::Invalid { file: "scenario", .. })
     ));
 }
+
+#[test]
+fn an_empty_catalogue_is_rejected_by_name() {
+    match parse_catalogue("") {
+        Err(DataError::Invalid { file, .. }) => assert_eq!(file, "catalogue"),
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+}

@@ -43,7 +43,9 @@ fn near_one(x: f64) -> bool {
     (x - 1.0).abs() < 1e-9
 }
 
+/// Takes a few minutes. Run with `cargo test --release -- --ignored`.
 #[test]
+#[ignore]
 fn fifty_years_without_overflow_or_drift() {
     let (sim, sum) = run(1, BrainKind::Readable, 50 * 365);
     assert_eq!(sim.world.now, Minutes(50 * YEAR));

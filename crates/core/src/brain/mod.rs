@@ -120,7 +120,8 @@ impl Brain for ScriptedBrain {
 pub enum AnyBrain {
     Random(RandomBrain),
     Scripted(ScriptedBrain),
-    Readable(readable::ReadableBrain),
+    /// Boxed because it is far larger than the others.
+    Readable(Box<readable::ReadableBrain>),
 }
 
 impl Brain for AnyBrain {

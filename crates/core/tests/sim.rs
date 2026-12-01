@@ -120,7 +120,7 @@ fn a_plan_is_cut_short_when_a_need_turns_urgent() {
     let mut brain = colony_core::brain::readable::ReadableBrain::new(&s.world.catalogue, &s.world.settings);
     brain.routines.push(colony_core::brain::readable::Routine { actions: long_rest.clone(), mean_rate: 0.0001, runs: 5 });
     brain.last = Some(0);
-    s.set_brain(AgentId(0), AnyBrain::Readable(brain));
+    s.set_brain(AgentId(0), AnyBrain::Readable(Box::new(brain)));
     let mut v = VecSink::default();
     s.run_until(Minutes(2 * DAY), &mut v);
     let mine: Vec<Action> = v.events.iter().filter(|e| e.agent == AgentId(0)).filter_map(|e| if let EventKind::Started(a) = e.kind { Some(a) } else { None }).collect();

@@ -103,7 +103,8 @@ pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
             return Err(invalid(F, name, "must be at least 1"));
         }
     }
-    if !(s.search_iq_step > 0.0) || !(s.noise_iq_scale > 0.0) || s.search_depth_max == 0 || s.noise_min > s.noise_max {
+    let positive = |x: f64| x.is_finite() && x > 0.0;
+    if !positive(s.search_iq_step) || !positive(s.noise_iq_scale) || s.search_depth_max == 0 || s.noise_min > s.noise_max {
         return Err(invalid(F, "search", "search_iq_step and noise_iq_scale must be above 0, search_depth_max at least 1, noise_min at most noise_max"));
     }
     if s.rest_options_minutes.is_empty() || s.rest_options_minutes.contains(&0) {
@@ -236,6 +237,10 @@ fn ok_rate(x: f64) -> bool {
 pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
     const F: &str = "catalogue";
     let raw: RawCatalogue = toml::from_str(text).map_err(|e| syntax(F, e))?;
+
+    if raw.need.is_empty() || raw.good.is_empty() {
+        return Err(invalid(F, "file", "needs at least one need and one good"));
+    }
 
     let mut needs = Vec::with_capacity(raw.need.len());
     for n in &raw.need {
@@ -394,10 +399,10 @@ pub fn parse_scenario(text: &str, cat: &Catalogue) -> Result<Scenario, DataError
         if ![s.per_day, s.cap, s.start].into_iter().all(ok_rate) {
             return Err(invalid(F, entry, "per_day, cap and start must be non-negative numbers"));
         }
-        if let Some(owner) = s.owner {
-            if owner >= raw.agents {
-                return Err(invalid(F, entry, format!("owner {owner} is not an agent (there are {})", raw.agents)));
-            }
+        if let Some(owner) = s.owner
+            && owner >= raw.agents
+        {
+            return Err(invalid(F, entry, format!("owner {owner} is not an agent (there are {})", raw.agents)));
         }
         sources.push(SourceDef {
             good: good(&entry, &s.good)?,

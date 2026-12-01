@@ -48,7 +48,7 @@ impl Simulation {
             .iter()
             .map(|_| match brain {
                 BrainKind::Random => AnyBrain::Random(RandomBrain),
-                BrainKind::Readable => AnyBrain::Readable(ReadableBrain::new(&world.catalogue, &world.settings)),
+                BrainKind::Readable => AnyBrain::Readable(Box::new(ReadableBrain::new(&world.catalogue, &world.settings))),
             })
             .collect();
         let courses = vec![Course::default(); world.agents.len()];

@@ -281,10 +281,10 @@ impl ReadableBrain {
                 .map(|(i, _)| i);
             let Some(worst) = worst else { break };
             self.routines.remove(worst);
-            if let Some(last) = &mut self.last {
-                if *last > worst {
-                    *last -= 1;
-                }
+            if let Some(last) = &mut self.last
+                && *last > worst
+            {
+                *last -= 1;
             }
         }
     }
@@ -296,19 +296,21 @@ impl Brain for ReadableBrain {
 
         // Necessity drives invention: the worse off, the likelier to try something untried.
         let how_badly_off = distress(&obs.needs, &self.catalogue, s);
-        if rng.random::<f64>() < s.experiment_base + s.experiment_urgency_gain * how_badly_off {
-            if let Some(actions) = self.experiment(obs, candidates, rng) {
-                return Choice::Plan(actions);
-            }
+        if rng.random::<f64>() < s.experiment_base + s.experiment_urgency_gain * how_badly_off
+            && let Some(actions) = self.experiment(obs, candidates, rng)
+        {
+            return Choice::Plan(actions);
         }
 
         // Good enough beats best: keep the habit while it serves and nothing is pressing.
         let can_do = |r: &Routine| can_be_carried_out(&r.actions, obs, candidates, &self.catalogue, s);
         let pressed = self.pressing(obs).iter().any(|p| *p);
-        if let Some(habit) = self.last.and_then(|i| self.routines.get(i)) {
-            if !pressed && habit.mean_rate >= self.aspiration && can_do(habit) {
-                return Choice::Plan(habit.actions.clone());
-            }
+        if let Some(habit) = self.last.and_then(|i| self.routines.get(i))
+            && !pressed
+            && habit.mean_rate >= self.aspiration
+            && can_do(habit)
+        {
+            return Choice::Plan(habit.actions.clone());
         }
 
         // Otherwise look: what a fresh search finds, against what is already known to work.
