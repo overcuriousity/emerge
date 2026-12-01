@@ -8,9 +8,9 @@ use crate::action::Action;
 use crate::brain::valuation::Beliefs;
 use crate::brain::{Brain, Choice, Observation};
 use crate::brain::model::{forecast, options};
-use crate::brain::valuation::{distress, presses, standing};
-use crate::data::{Catalogue, Settings};
-use crate::units::NeedId;
+use crate::brain::valuation::{distress, potential, presses, standing_units};
+use crate::data::{Catalogue, RoutineDef, Settings, StepDef};
+use crate::units::{NeedId, ObjectId, ObjectTypeId};
 use crate::world::SimRng;
 
 /// How many steps ahead an agent of this IQ looks.
@@ -43,7 +43,8 @@ pub fn rate_between(start: &Observation, end: &Observation, cat: &Catalogue, s: 
         return 0.0;
     }
     let idle = forecast(start, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s);
-    (standing(&end.needs, &end.holdings, end.stress, cat, s) - standing(&idle.needs, &idle.holdings, idle.stress, cat, s)) / minutes as f64
+    let judge = |o: &Observation| standing_units(&o.needs, &potential(&o.holdings, o, cat, s), o.stress, cat, s);
+    (judge(end) - judge(&idle)) / minutes as f64
 }
 
 struct Node {
@@ -247,13 +248,26 @@ pub struct ReadableBrain {
     /// The routine used last, as an index into `routines`.
     pub last: Option<usize>,
     pub made: DecisionCounts,
+    /// The kind of every object it has seen, by ID, so that a routine can be moved to another
+    /// object of the same kind when the one it names is out of sight.
+    #[serde(default)]
+    pub object_kinds: Vec<(ObjectId, ObjectTypeId)>,
     catalogue: Catalogue,
     settings: Settings,
 }
 
 impl ReadableBrain {
     pub fn new(cat: &Catalogue, s: &Settings) -> ReadableBrain {
-        ReadableBrain { routines: Vec::new(), aspiration: 0.0, beliefs: Beliefs::new(cat, s), last: None, made: DecisionCounts::default(), catalogue: cat.clone(), settings: s.clone() }
+        ReadableBrain {
+            routines: Vec::new(),
+            aspiration: 0.0,
+            beliefs: Beliefs::new(cat, s),
+            last: None,
+            made: DecisionCounts::default(),
+            object_kinds: Vec::new(),
+            catalogue: cat.clone(),
+            settings: s.clone(),
+        }
     }
 
     /// Whether this brain was built for the given catalogue and settings.
@@ -279,6 +293,26 @@ impl ReadableBrain {
             open = options(&state, cat, s);
         }
         if actions.is_empty() { None } else { Some(actions) }
+    }
+
+    /// Remembers the kind of every object in view.
+    pub fn learn_objects(&mut self, obs: &Observation) {
+        for v in &obs.objects {
+            if let Err(at) = self.object_kinds.binary_search_by_key(&v.id, |(id, _)| *id) {
+                self.object_kinds.insert(at, (v.id, v.kind));
+            }
+        }
+    }
+
+    /// Adds routines the scenario gives the agent, bound to the objects nearest to it now.
+    /// A routine with a step that cannot be bound is skipped.
+    pub fn seed(&mut self, routines: &[RoutineDef], obs: &Observation) {
+        self.learn_objects(obs);
+        for def in routines {
+            if let Some(actions) = bind_routine(def, obs, &self.settings) {
+                self.routines.push(Routine { actions, mean_rate: def.prior_rate, runs: 1 });
+            }
+        }
     }
 
     /// Per need, whether it presses now.
@@ -316,6 +350,11 @@ impl ReadableBrain {
 
 impl Brain for ReadableBrain {
     fn decide(&mut self, obs: &Observation, candidates: &[Action], rng: &mut SimRng) -> Choice {
+        // A routine naming an object out of sight is moved to the nearest one of its kind in view.
+        self.learn_objects(obs);
+        for r in &mut self.routines {
+            r.actions = rebind(&r.actions, obs, &self.object_kinds);
+        }
         let s = &self.settings;
 
         // Necessity drives invention: the worse off, the likelier to try something untried.
@@ -391,6 +430,60 @@ impl Brain for ReadableBrain {
         let (before, after) = (self.pressing(start), self.pressing(now));
         !before.iter().zip(&after).any(|(was, is)| *is && !*was)
     }
+}
+
+fn nearest_of(obs: &Observation, kind: ObjectTypeId) -> Option<ObjectId> {
+    obs.objects.iter().filter(|v| v.kind == kind).min_by_key(|v| (v.tiles, v.id)).map(|v| v.id)
+}
+
+/// Binds a routine from the scenario to objects: each step goes to the nearest object of its kind
+/// in view. None if some step cannot be bound.
+pub fn bind_routine(def: &RoutineDef, obs: &Observation, s: &Settings) -> Option<Vec<Action>> {
+    let near = |kind: Option<ObjectTypeId>| -> Option<Option<ObjectId>> {
+        match kind {
+            None => Some(None),
+            Some(k) => nearest_of(obs, k).map(Some),
+        }
+    };
+    def.steps
+        .iter()
+        .map(|step| {
+            Some(match *step {
+                StepDef::GatherFrom { kind, good } => Action::GatherFrom { object: nearest_of(obs, kind)?, good },
+                StepDef::Consume { good } => Action::Consume { good },
+                StepDef::Put { good, into } => Action::Put { good, into: near(into)? },
+                StepDef::Take { good, from } => Action::Take { good, from: near(from)? },
+                StepDef::RestAt { kind, minutes } if s.rest_options_minutes.contains(&minutes) => Action::RestAt { object: nearest_of(obs, kind)?, minutes },
+                StepDef::Rest { minutes } if s.rest_options_minutes.contains(&minutes) => Action::Rest { minutes },
+                StepDef::RestAt { .. } | StepDef::Rest { .. } => return None,
+                StepDef::Craft { recipe } => Action::Craft { recipe },
+                StepDef::Relieve { at } => Action::Relieve { at: near(at)? },
+            })
+        })
+        .collect()
+}
+
+/// The routine with every object out of sight replaced by the nearest object of the same kind in
+/// view. An object whose kind is unknown, or with none of its kind in view, is left as it is.
+pub fn rebind(actions: &[Action], obs: &Observation, kinds: &[(ObjectId, ObjectTypeId)]) -> Vec<Action> {
+    let swap = |o: ObjectId| -> ObjectId {
+        if obs.objects.iter().any(|v| v.id == o) {
+            return o;
+        }
+        kinds.binary_search_by_key(&o, |(id, _)| *id).ok().and_then(|i| nearest_of(obs, kinds[i].1)).unwrap_or(o)
+    };
+    actions
+        .iter()
+        .map(|a| match *a {
+            Action::GatherFrom { object, good } => Action::GatherFrom { object: swap(object), good },
+            Action::Put { good, into: Some(o) } => Action::Put { good, into: Some(swap(o)) },
+            Action::Take { good, from: Some(o) } => Action::Take { good, from: Some(swap(o)) },
+            Action::RestAt { object, minutes } => Action::RestAt { object: swap(object), minutes },
+            Action::Repair { object } => Action::Repair { object: swap(object) },
+            Action::Relieve { at: Some(o) } => Action::Relieve { at: Some(swap(o)) },
+            other => other,
+        })
+        .collect()
 }
 
 /// What the agent expects the sequence to gain per minute if started now, or nothing if,

@@ -51,7 +51,7 @@ fn machine_view(obs: &Observation, recipe: RecipeId, cat: &Catalogue) -> Option<
         .iter()
         .enumerate()
         .filter(|(_, v)| v.kind == kind && v.condition > 0.0 && v.free_places)
-        .min_by_key(|(_, v)| (v.walk_minutes, v.id))
+        .min_by_key(|(_, v)| (v.tiles, v.id))
         .map(|(i, _)| i)
 }
 
@@ -162,6 +162,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
     if let Some(v) = place {
         // The brain carries no map: it knows it stands at this object, and nothing new of the rest.
         out.objects[v].walk_minutes = 0;
+        out.objects[v].tiles = 0;
     }
     let passed = out.now.0 - obs.now.0;
     produce(&mut out, passed, cat);

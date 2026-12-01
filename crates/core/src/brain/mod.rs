@@ -33,6 +33,9 @@ pub struct ObjectView {
     pub kind: ObjectTypeId,
     /// How long the walk there takes from where the agent stands now.
     pub walk_minutes: u32,
+    /// The length of the path there, in tiles; what "nearest" goes by.
+    #[serde(default)]
+    pub tiles: u32,
     pub on: bool,
     pub condition: f64,
     pub outputs: Vec<Qty>,
@@ -93,6 +96,7 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
                 id,
                 kind: o.kind,
                 walk_minutes: walk_minutes(tiles as usize, &w.settings).min(u32::MAX as u64) as u32,
+                tiles,
                 on: o.on,
                 condition: o.condition,
                 outputs: o.outputs.clone(),

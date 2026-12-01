@@ -83,6 +83,8 @@ pub struct Settings {
     pub relieve_minutes: u32,
     pub foul_health_per_day: f64,
     pub corpse_goods: Vec<SettingAmount>,
+    pub chain_discount: f64,
+    pub chain_max_steps: usize,
 }
 
 /// A good named by its catalogue key, with a quantity.
@@ -134,6 +136,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("repair_step", s.repair_step),
         ("ambient_buffer_days", s.ambient_buffer_days),
         ("foul_health_per_day", s.foul_health_per_day),
+        ("chain_discount", s.chain_discount),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
@@ -681,6 +684,65 @@ pub struct Scenario {
     /// Agent `i` starts at `agent_start[i % len]`; empty means `Pos { x: 0, y: 0 }`.
     #[serde(default)]
     pub agent_start: Vec<Pos>,
+    /// Routines the founders know from the start.
+    #[serde(default)]
+    pub routines: Vec<RoutineDef>,
+}
+
+/// A routine given by the scenario. Its steps name kinds of object; each agent binds them to the
+/// nearest of each kind when the simulation starts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoutineDef {
+    /// The agents who know it, by index; none for all.
+    pub agents: Option<Vec<u32>>,
+    /// The gain per minute an agent expects of it before trying it.
+    pub prior_rate: f64,
+    pub steps: Vec<StepDef>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StepDef {
+    GatherFrom { kind: ObjectTypeId, good: GoodId },
+    Consume { good: GoodId },
+    Put { good: GoodId, into: Option<ObjectTypeId> },
+    Take { good: GoodId, from: Option<ObjectTypeId> },
+    RestAt { kind: ObjectTypeId, minutes: u32 },
+    Rest { minutes: u32 },
+    Craft { recipe: RecipeId },
+    Relieve { at: Option<ObjectTypeId> },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRoutine {
+    agents: RawAgents,
+    prior_rate: f64,
+    steps: Vec<RawStep>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawAgents {
+    All(String),
+    Some(Vec<u32>),
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawStep {
+    gather_from: Option<String>,
+    good: Option<String>,
+    consume: Option<String>,
+    put: Option<String>,
+    into: Option<String>,
+    take: Option<String>,
+    from: Option<String>,
+    rest_at: Option<String>,
+    rest: Option<u32>,
+    minutes: Option<u32>,
+    craft: Option<String>,
+    /// The kind of object to relieve oneself at, or "" for on the spot.
+    relieve: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -749,6 +811,8 @@ struct RawScenario {
     air: Vec<RawAmount>,
     #[serde(default)]
     agent_start: Vec<Pos>,
+    #[serde(default)]
+    routine: Vec<RawRoutine>,
     agents: u32,
     start_fill: f64,
     #[serde(default)]
@@ -825,6 +889,7 @@ pub fn parse_scenario(text: &str, cat: &Catalogue) -> Result<Scenario, DataError
         rooms: Vec::new(),
         air: Vec::new(),
         agent_start: raw.agent_start.clone(),
+        routines: Vec::new(),
     };
     let station = sc.station()?;
     let has_map = !station.rooms.is_empty();
@@ -883,5 +948,63 @@ pub fn parse_scenario(text: &str, cat: &Catalogue) -> Result<Scenario, DataError
         return Err(invalid(F, "object", "too many objects"));
     }
     sc.air = amounts("air", &raw.air)?;
+    for (i, r) in raw.routine.iter().enumerate() {
+        let entry = format!("routine {i}");
+        let agents = match &r.agents {
+            RawAgents::All(word) if word == "all" => None,
+            RawAgents::All(word) => return Err(invalid(F, entry, format!("agents is \"all\" or a list of indices, not \"{word}\""))),
+            RawAgents::Some(list) => {
+                if let Some(bad) = list.iter().find(|a| **a >= raw.agents) {
+                    return Err(invalid(F, entry, format!("agent {bad} does not exist (there are {})", raw.agents)));
+                }
+                Some(list.clone())
+            }
+        };
+        if !r.prior_rate.is_finite() || r.steps.is_empty() {
+            return Err(invalid(F, entry, "needs a finite prior_rate and at least one step"));
+        }
+        let mut steps = Vec::with_capacity(r.steps.len());
+        for st in &r.steps {
+            steps.push(step(cat, &entry, st)?);
+        }
+        sc.routines.push(RoutineDef { agents, prior_rate: r.prior_rate, steps });
+    }
     Ok(sc)
+}
+
+fn step(cat: &Catalogue, entry: &str, st: &RawStep) -> Result<StepDef, DataError> {
+    const F: &str = "scenario";
+    let unknown = |key: &str| DataError::UnknownKey { file: F, entry: entry.to_string(), key: key.to_string() };
+    let good = |key: &Option<String>| -> Result<GoodId, DataError> {
+        let key = key.as_deref().ok_or_else(|| invalid(F, entry, "a step needs its good"))?;
+        cat.good(key).ok_or_else(|| unknown(key))
+    };
+    let kind = |key: &str| cat.object(key).ok_or_else(|| unknown(key));
+    let maybe_kind = |key: &Option<String>| -> Result<Option<ObjectTypeId>, DataError> {
+        match key.as_deref() {
+            None | Some("") => Ok(None),
+            Some(k) => kind(k).map(Some),
+        }
+    };
+    let actions = [st.gather_from.is_some(), st.consume.is_some(), st.put.is_some(), st.take.is_some(), st.rest_at.is_some(), st.rest.is_some(), st.craft.is_some(), st.relieve.is_some()];
+    if actions.iter().filter(|a| **a).count() != 1 {
+        return Err(invalid(F, entry, "each step names exactly one action"));
+    }
+    Ok(if let Some(k) = &st.gather_from {
+        StepDef::GatherFrom { kind: kind(k)?, good: good(&st.good)? }
+    } else if st.consume.is_some() {
+        StepDef::Consume { good: good(&st.consume)? }
+    } else if st.put.is_some() {
+        StepDef::Put { good: good(&st.put)?, into: maybe_kind(&st.into)? }
+    } else if st.take.is_some() {
+        StepDef::Take { good: good(&st.take)?, from: maybe_kind(&st.from)? }
+    } else if let Some(k) = &st.rest_at {
+        StepDef::RestAt { kind: kind(k)?, minutes: st.minutes.ok_or_else(|| invalid(F, entry, "rest_at needs minutes"))? }
+    } else if let Some(minutes) = st.rest {
+        StepDef::Rest { minutes }
+    } else if let Some(k) = &st.craft {
+        StepDef::Craft { recipe: cat.recipe(k).ok_or_else(|| unknown(k))? }
+    } else {
+        StepDef::Relieve { at: maybe_kind(&st.relieve)? }
+    })
 }

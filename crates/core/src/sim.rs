@@ -66,6 +66,15 @@ impl Simulation {
                 BrainKind::Readable => AnyBrain::Readable(Box::new(ReadableBrain::new(&world.catalogue, &world.settings))),
             })
             .collect();
+        let mut brains = brains;
+        for (i, brain) in brains.iter_mut().enumerate() {
+            if let AnyBrain::Readable(b) = brain {
+                let known: Vec<crate::data::RoutineDef> = scenario.routines.iter().filter(|r| r.agents.as_ref().is_none_or(|list| list.contains(&(i as u32)))).cloned().collect();
+                if !known.is_empty() {
+                    b.seed(&known, &observe(&world, AgentId(i as u32)));
+                }
+            }
+        }
         let courses = vec![Course::default(); world.agents.len()];
         let mut queue = BinaryHeap::with_capacity(world.agents.len());
         for agent in &world.agents {
