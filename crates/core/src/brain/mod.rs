@@ -7,12 +7,16 @@ pub mod model;
 pub mod readable;
 pub mod valuation;
 
+pub use model::{forecast, options};
+
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::action::Action;
 use crate::data::NeedKind;
-use crate::units::{AgentId, GoodId, Minutes, Qty, RecipeId, SourceId};
+use crate::action::{has_free_place, walk_minutes};
+use crate::station::RoomId;
+use crate::units::{AgentId, GoodId, Minutes, ObjectId, ObjectTypeId, Qty, RecipeId, SourceId};
 use crate::world::{SimRng, Skills, Traits, World};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -20,6 +24,22 @@ pub struct SourceView {
     pub id: SourceId,
     pub good: GoodId,
     pub stock: Qty,
+}
+
+/// An object as a brain sees it. Goods are indexed by `GoodId`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObjectView {
+    pub id: ObjectId,
+    pub kind: ObjectTypeId,
+    /// How long the walk there takes from where the agent stands now.
+    pub walk_minutes: u32,
+    pub on: bool,
+    pub condition: f64,
+    pub outputs: Vec<Qty>,
+    pub inputs: Vec<Qty>,
+    pub stored: Vec<Qty>,
+    /// Whether another user would fit.
+    pub free_places: bool,
 }
 
 /// Everything a brain is shown. Bounded in size, so that a network can take it as input:
@@ -39,6 +59,17 @@ pub struct Observation {
     pub skills: Skills,
     pub known_recipes: Vec<RecipeId>,
     pub sources: Vec<SourceView>,
+    /// The room the agent is in, if any.
+    #[serde(default)]
+    pub room: Option<RoomId>,
+    /// The objects it knows of: per type, the nearest few it may use.
+    #[serde(default)]
+    pub objects: Vec<ObjectView>,
+    /// Goods lying on the floor of its room, indexed by `GoodId`; all zero outside a room.
+    #[serde(default)]
+    pub floor: Vec<Qty>,
+    #[serde(default)]
+    pub grid_up: bool,
 }
 
 pub fn observe(w: &World, a: AgentId) -> Observation {
@@ -53,6 +84,28 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
             NeedKind::Reserve => w.reserve_fill(a, crate::units::NeedId(i as u16)),
         })
         .collect();
+    let objects = w
+        .visible_objects_with_distance(a)
+        .into_iter()
+        .map(|(id, tiles)| {
+            let o = &w.objects[id.index()];
+            ObjectView {
+                id,
+                kind: o.kind,
+                walk_minutes: walk_minutes(tiles as usize, &w.settings).min(u32::MAX as u64) as u32,
+                on: o.on,
+                condition: o.condition,
+                outputs: o.outputs.clone(),
+                inputs: o.inputs.clone(),
+                stored: o.stored.clone(),
+                free_places: has_free_place(w, id),
+            }
+        })
+        .collect();
+    let floor = match agent.room {
+        Some(r) => w.floor[r.index()].clone(),
+        None => vec![Qty::ZERO; w.catalogue.goods.len()],
+    };
     let sources = w
         .visible_sources(a)
         .map(|s| SourceView { id: s.id, good: s.good, stock: w.source_stock_at(s.id, w.now) })
@@ -69,6 +122,10 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         skills: agent.skills.clone(),
         known_recipes: agent.known_recipes.clone(),
         sources,
+        room: agent.room,
+        objects,
+        floor,
+        grid_up: w.grid_up,
     }
 }
 

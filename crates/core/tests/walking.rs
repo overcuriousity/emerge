@@ -93,3 +93,176 @@ fn same_seed_same_walks() {
     };
     assert_eq!(hash(1), hash(1));
 }
+
+// ---------------------------------------------------------------- Task 8: what a brain sees and expects
+
+/// Runs one scripted action of agent 0 to its end, every other agent waiting, luck off.
+/// Returns the forecast made at the start and the observation when the action finished.
+fn forecast_and_real(action: Action, edit: impl Fn(&mut Catalogue, &mut Scenario, &mut Settings)) -> (Observation, Observation) {
+    let mut sim = only_agent_0(vec![action, Action::Wait { minutes: 30 }], |cat, sc, s| {
+        s.fail_chance_base = 0.0;
+        s.fail_chance_min = 0.0;
+        edit(cat, sc, s);
+    });
+    let before = observe(&sim.world, AgentId(0));
+    let expected = forecast(&before, &action, &sim.world.catalogue, &sim.world.settings);
+    let mut v = VecSink::default();
+    sim.run_until(Minutes(2 * DAY), &mut v);
+    let done = v.events.iter().find(|e| e.agent == AgentId(0) && matches!(e.kind, EventKind::Finished(a, _) if a == action)).expect("finished").at;
+    let mut again = only_agent_0(vec![action, Action::Wait { minutes: 30 }], |cat, sc, s| {
+        s.fail_chance_base = 0.0;
+        s.fail_chance_min = 0.0;
+        edit(cat, sc, s);
+    });
+    // Stop just after the finish, before anything else changes the agent.
+    again.run_until(done, &mut NullSink);
+    (expected, observe(&again.world, AgentId(0)))
+}
+
+fn same(f: &Observation, real: &Observation, object: ObjectId) {
+    assert_eq!(f.now, real.now, "clock");
+    assert_eq!(f.holdings, real.holdings, "holdings");
+    for (i, (a, b)) in f.needs.iter().zip(&real.needs).enumerate() {
+        assert!((a - b).abs() < 1e-9, "need {i}: {a} vs {b}");
+    }
+    let (fv, rv) = (f.objects.iter().find(|v| v.id == object).unwrap(), real.objects.iter().find(|v| v.id == object).unwrap());
+    assert_eq!((&fv.inputs, &fv.outputs, &fv.stored), (&rv.inputs, &rv.outputs, &rv.stored), "object view");
+    assert_eq!(fv.walk_minutes, 0);
+}
+
+fn tap_off(cat: &mut Catalogue, sc: &mut Scenario, _: &mut Settings) {
+    let tap = cat.object("tap").unwrap();
+    sc.objects.iter_mut().find(|o| o.kind == tap).unwrap().on = false;
+}
+
+#[test]
+fn forecast_of_gather_from_matches_the_world() {
+    let w = build_station(1, BrainKind::Random).world;
+    let (tap, water) = (object_of(&w, "tap"), good(&w.catalogue, "water"));
+    let (f, real) = forecast_and_real(Action::GatherFrom { object: tap, good: water }, tap_off);
+    same(&f, &real, tap);
+}
+
+#[test]
+fn forecast_of_put_matches_the_world() {
+    let w = build_station(1, BrainKind::Random).world;
+    let (shelf, plants) = (object_of(&w, "shelf"), good(&w.catalogue, "plants"));
+    let (f, real) = forecast_and_real(Action::Put { good: plants, into: Some(shelf) }, tap_off);
+    same(&f, &real, shelf);
+    let hydro = object_of(&w, "hydroponics");
+    let water = good(&w.catalogue, "water");
+    let (f, real) = forecast_and_real(Action::Put { good: water, into: Some(hydro) }, tap_off);
+    same(&f, &real, hydro);
+}
+
+#[test]
+fn forecast_of_rest_at_matches_the_world() {
+    let w = build_station(1, BrainKind::Random).world;
+    let bed = object_of(&w, "bed");
+    let (f, real) = forecast_and_real(Action::RestAt { object: bed, minutes: 60 }, |cat, sc, s| {
+        tap_off(cat, sc, s);
+        sc.start_fill = 0.3;
+    });
+    same(&f, &real, bed);
+}
+
+#[test]
+fn forecast_of_relieve_matches_the_world() {
+    let (f, real) = forecast_and_real(Action::Relieve { at: None }, tap_off);
+    assert_eq!(f.now, real.now);
+    assert_eq!(f.floor, real.floor);
+    for (a, b) in f.needs.iter().zip(&real.needs) {
+        assert!((a - b).abs() < 1e-9);
+    }
+    let waste = good(&build_station(1, BrainKind::Random).world.catalogue, "waste");
+    assert!(f.floor[waste.index()] > Qty::ZERO);
+}
+
+#[test]
+fn forecast_of_a_drink_lowers_relief_as_the_world_does() {
+    let w = build_station(1, BrainKind::Random).world;
+    let water = good(&w.catalogue, "water");
+    let (f, real) = forecast_and_real(Action::Consume { good: water }, tap_off);
+    assert_eq!(f.now, real.now);
+    for (a, b) in f.needs.iter().zip(&real.needs) {
+        assert!((a - b).abs() < 1e-9, "{a} vs {b}");
+    }
+}
+
+#[test]
+fn the_forecast_counts_the_walk() {
+    let w = build_station(1, BrainKind::Random).world;
+    let (tap, water) = (object_of(&w, "tap"), good(&w.catalogue, "water"));
+    let mut o = observe(&w, AgentId(0));
+    let view = o.objects.iter_mut().find(|v| v.id == tap).unwrap();
+    view.walk_minutes = walk_minutes(100, &w.settings) as u32;
+    let f = forecast(&o, &Action::GatherFrom { object: tap, good: water }, &w.catalogue, &w.settings);
+    assert_eq!(f.now, Minutes(w.settings.gather_minutes as u64 + walk_minutes(100, &w.settings)));
+    // The bed is somewhere else, and the brain does not know how far it is from the tap.
+    let bed = object_of(&w, "bed");
+    let walk = |o: &Observation| o.objects.iter().find(|v| v.id == bed).unwrap().walk_minutes;
+    assert_eq!(walk(&f), walk(&o));
+}
+
+#[test]
+fn a_fed_machine_is_expected_to_produce() {
+    let w = build_station_with(1, BrainKind::Random, |cat, sc, _| sc.endowment.push((cat.good("nutrients").unwrap(), Qty::units(1)))).world;
+    let (hydro, water, nutrients, plants) = (object_of(&w, "hydroponics"), good(&w.catalogue, "water"), good(&w.catalogue, "nutrients"), good(&w.catalogue, "plants"));
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let o = observe(&w, AgentId(0));
+    let o = forecast(&o, &Action::Put { good: water, into: Some(hydro) }, cat, s);
+    let o = forecast(&o, &Action::Put { good: nutrients, into: Some(hydro) }, cat, s);
+    let view = |o: &Observation| o.objects.iter().find(|v| v.id == hydro).unwrap().clone();
+    assert_eq!(view(&o).outputs[plants.index()], Qty::ZERO);
+    let o = forecast(&o, &Action::Rest { minutes: 480 }, cat, s);
+    assert!(view(&o).outputs[plants.index()] > Qty::units(3), "{:?}", view(&o).outputs[plants.index()]);
+    assert!(options(&o, cat, s).contains(&Action::GatherFrom { object: hydro, good: plants }));
+}
+
+#[test]
+fn options_match_the_world_candidates_in_the_station() {
+    let mut sim = build_station_with(1, BrainKind::Readable, |cat, sc, _| {
+        sc.known_recipes.push(cat.recipe("make_parts").unwrap());
+        sc.endowment.push((cat.good("ore").unwrap(), Qty::units(2)));
+        sc.endowment.push((cat.good("parts").unwrap(), Qty::units(1)));
+        sc.objects.push(ObjectPlacement { kind: cat.object("workbench").unwrap(), pos: at(2, 2), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+        sc.objects.push(ObjectPlacement { kind: cat.object("toilet").unwrap(), pos: at(1, 3), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+    });
+    for step in 0..40 {
+        let w = &sim.world;
+        for a in w.agents.iter().filter(|a| a.alive) {
+            assert_eq!(options(&observe(w, a.id), &w.catalogue, &w.settings), candidates(w, a.id), "step {step}, agent {:?}", a.id);
+        }
+        sim.run_until(Minutes((step + 1) * 97), &mut NullSink);
+    }
+}
+
+#[test]
+fn observation_stays_bounded_in_a_big_station() {
+    let sim = build_station_with(1, BrainKind::Random, |cat, sc, _| {
+        sc.objects.clear();
+        let kinds = ["tap", "shelf", "bed"];
+        let mut n = 0;
+        for y in 1..=3u16 {
+            for x in 4..=7u16 {
+                for kind in [kinds[n % 3]] {
+                    sc.objects.push(ObjectPlacement { kind: cat.object(kind).unwrap(), pos: at(x, y), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+                    n += 1;
+                }
+            }
+        }
+        for x in 1..=7u16 {
+            sc.objects.push(ObjectPlacement { kind: cat.object(kinds[n % 3]).unwrap(), pos: at(x, 5), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+            n += 1;
+        }
+        for (x, y) in [(1, 1), (2, 1), (1, 2), (2, 2), (1, 3), (2, 3)] {
+            if n < 30 {
+                sc.objects.push(ObjectPlacement { kind: cat.object(kinds[n % 3]).unwrap(), pos: at(x, y), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+                n += 1;
+            }
+        }
+    });
+    // Ruling: the fixture map has 25 floor tiles, so 25 objects stand in for the plan's 30.
+    assert_eq!(sim.world.objects.len(), 25);
+    assert_eq!(observe(&sim.world, AgentId(0)).objects.len(), 6);
+}
