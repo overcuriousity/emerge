@@ -1,0 +1,395 @@
+# Colony core: design for the first version
+
+Dec 1, 2026 · Status: approved by the owner on Dec 1, 2026, after an item-by-item review and an independent review
+
+This document covers the first version only: a headless simulation core.
+The server, persistence over months and the browser viewer are later projects (see `docs/roadmap.md`).
+
+Each decision is marked **(decided)** if the owner made it, or **(Claude's call)** if Claude filled it in.
+Claude's calls are open to correction.
+
+## 1. Intent
+
+A space station in which every inhabitant is an individual agent, and in which occupations, businesses, crime, protection, money and banking are not scripted.
+They arise from agents pursuing needs with scarce resources.
+The project is personal and has no commercial goal; the appeal is watching emergence, in the end as an "aquarium" of people going about their lives.
+
+The first version exists to answer one question before anything else is built: do roles and a medium of exchange actually emerge from the rules?
+It runs with no server and no user interface, as fast as the machine allows, and reports what happened.
+It also lays the groundwork for agents driven by neural networks.
+
+## 2. Goals, non-goals, anti-goals
+
+**Goals**
+
+- A simulation of about 300 agents (Claude's call) in one space station, run over 50 simulated years (decided as the test horizon).
+- The core has no built-in end and can keep running indefinitely (decided).
+- Unscripted emergence of at least: agents living from exchange, guards, takers, and a medium of exchange.
+- Fast, reproducible runs, so settings can be tuned by running many variations.
+- A world model detailed enough for the later aquarium view: a tile grid with rooms, furniture and walking agents (decided).
+
+**Non-goals for this version**
+
+- Server, long-term persistence, browser viewer, player nudges.
+- Neural brains. The socket for them is built; the brains are the next project.
+- Step-by-step movement on the grid. It comes with the viewer and the neural brain.
+- Everything else in `docs/roadmap.md`, including other stations.
+- Banking is made possible (section 8) but is not required to appear.
+
+**Anti-goals: the version has failed, even if it runs, when**
+
+- any occupation, business type, composite activity or currency is named or special-cased in the simulation code;
+- roles appear only because a rule was written to produce them;
+- the world settles into everyone doing the same thing, or dies out, under every reasonable setting.
+
+## 3. Design rules
+
+1. **Primitives only (decided).** The simulation code contains primitive actions and nothing built from them. Professions and composite activities (trade, theft, guarding, teaching, renting, lending, cleaning) emerge. Only the reporting layer, which reads the event stream afterwards, may give them names.
+2. **Nothing from thin air (decided).** Every action states the knowledge, skill, goods, power and equipment it requires. Every good has a physical origin and end.
+3. **Agents know only what they saw or were told (decided).** Knowledge has a source and an age and can be wrong.
+4. **Memory must change behaviour (decided).** Remembered events feed trust, and trust feeds every choice of partner, employee, employer and target.
+5. **The engine does not enforce or judge (Claude's call).** It does not enforce agreements, punish taking or label an act as a crime. Consequences come only from other agents who notice and respond.
+6. **Types are data (Claude's call, following the review).** Item types, recipes, furniture and machines are entries in a catalogue file. Adding one changes the file, not the code.
+
+## 4. Approaches considered
+
+**What the first version is**
+
+- Headless core first, viewer later. **Picked (decided)**: emergence is the real risk and can be tested without a server or UI, at high speed.
+- Thin end-to-end slice with server and viewer from day one. Rejected: watchable sooner, but slower to tune and proves emergence later.
+
+**How agents decide**
+
+- Score single actions each step. Rejected: agents cannot find multi-step activities unless they are scripted, which breaks rule 1.
+- Full multi-step planning. Rejected: slow at this volume, hard to debug, and unlike real behaviour.
+- Short search plus learned routines, with three refinements. **Picked (decided)** for the first brain. See section 9.
+- A neural network per agent. **Wanted (decided)**, as the next project behind the same socket. Not first, because a failure would be ambiguous between world rules and training.
+
+**Money**
+
+- Fixed supply of an abstract currency. Rejected by the owner.
+- A colony authority that issues and collects money. Rejected: a scripted institution.
+- No money in the code; a good becomes money through use. **Picked (decided)**, from the start. See sections 8 and 10.
+
+**Space**
+
+- Three abstract locations with routes. The original proposal; replaced at review.
+- One station as a network of rooms. Claude's recommendation; not picked.
+- One station on a tile grid. **Picked (decided)**: the aquarium is the goal, and a grid lets a neural brain train on movement. Headless runs walk agents along computed paths without stepping tile by tile (section 5).
+- Mining sites that agents travel to. Rejected for now (decided): the economy is inside the station; other places are far on the roadmap.
+
+**Language**
+
+- TypeScript. Claude's recommendation. Not picked.
+- Python. Rejected: too slow for individual agents at this volume.
+- Rust. **Picked (decided)**.
+
+## 5. World
+
+**Time.** The simulation runs in game minutes and jumps from one finished action to the next, so fine time costs little (Claude's call, answering the owner's concern that hourly steps would look choppy). A day is 24 hours, a year 365 days.
+
+**The station (decided).**
+
+- The station is a tile grid. Everything in it has a position: walls, doors, furniture, machines, goods lying around, agents.
+- It consists of rooms and hallways. A room is an enclosed area with at least one door.
+- It is not fixed. Agents can build new sections, enlarge rooms and repurpose them.
+- Rooms have owners. A room is whatever its contents make it: a home, a workshop, a shop, or several at once. People can run a business from their home.
+- Hallways are common space (Claude's call: unowned at the start). Agents who cannot afford a room or a bed sleep there or at their workplace, badly.
+
+**Movement (decided: on foot; Claude's call: the two modes).**
+
+- Agents walk. Walking costs time and raises how fast the food need drains.
+- The path is computed once, the walk takes as long as the path, and the agent's position along it can be read at any moment. Agents do not block each other.
+- Step-by-step movement, tile by tile, belongs to the viewer and neural brain projects (decided). The grid data it needs exists from the start.
+- Everything that affects the history (who meets whom, who notices what) is decided per room and per passage from room to room, so a later step mode shows the same history and does not change it (Claude's call).
+- An agent passing through a room notices some of what is there (see Noticing).
+
+**Outside the station (decided).** Ice, ore and rare earth come from outside, through an unmanned mining probe. No agent leaves the station.
+
+- An agent with access loads the probe with hydrogen at its dock and sends it for one raw good. It returns hours later with a load. A probe can come back damaged but is never lost; maintenance prevents failure (decided).
+- One probe exists at the start. More can be built. Probes wear and need maintenance.
+- Deposits do not run out, and there is no artificial cap. How much the colony extracts is limited only by how long a probe trip takes, how much fuel it burns and how many probes exist (decided).
+
+**Shared systems (decided).**
+
+- *Power grid.* All machines draw power from one grid. There are no cells. Solar panels attached to the station are the source; they exist at the start, can be built, and wear slowly. The grid itself stores nothing. A machine without power does not slow down; it stops (decided). When demand exceeds supply the whole grid goes down until demand is back under supply, so operators have a reason to ration access (decided). A stopped machine is not damaged and resumes when power returns (decided). Demand is the sum of the machines switched on; the grid comes back only once enough have been switched off (Claude's call).
+- *Energy cells (decided).* A craftable item that stores power: charged from the grid, discharged into the grid or a machine. None exist at the start; whether anyone makes and sells them is left to the agents.
+- *Air.* A vent system spreads oxygen evenly through the whole station. Every agent draws on it by breathing.
+- *Who pays.* The machines behind both systems have owners, at the start the agents able to maintain them. Owners ask everyone for a regular contribution, as an ordinary agreement. Later they may employ others for maintenance.
+- *Not paying.* It is a breach like any other: remembered, talked about, and answered by other agents however they choose, up to killing the non-payer. The engine does nothing.
+- *Air and power differ (Claude's call).* Air reaches everyone and cannot be withheld, so only social pressure works. Power can be withheld room by room: each room's connection is a switch that anyone standing at it can operate. Withholding is therefore physical, not a rule, and can be undone by whoever dares.
+- *Air is tested early (decided).* Whether contributions for air hold up under social pressure alone is checked in an isolated experiment before anything is built on it. If they do not, the fallback is vents that can be switched room by room, like power.
+
+**Water chemistry (decided; works in both directions).**
+
+| Process | Machine | In | Out |
+| --- | --- | --- | --- |
+| Melt | none, or any heat | ice | water |
+| Split | electrolyser | water + power | hydrogen + oxygen |
+| Recombine | generator | hydrogen + oxygen | power + water |
+
+Splitting costs more power than recombining returns, so hydrogen stores energy and is not a source. It is the fuel for the probe and, with energy cells, a reserve for when solar power is short.
+
+**Catalogue for the first version (Claude's call).** The rule: every mechanism appears at least once, and every need can be met in at least two ways of different quality. A small catalogue also keeps tuning and later training fast.
+
+| Group | Types |
+| --- | --- |
+| Raw, from the probe | ice, ore, rare earth |
+| Bulk | water, hydrogen, oxygen, waste, nutrients |
+| Materials | parts (from ore), electronic parts (from parts and rare earth, harder to make) |
+| Food | paste (dispenser, extremely low quality), plants (hydroponics), cultured meat (stem-cell farm) |
+| Carried | tool, weapon, hand truck, energy cell (needs electronic parts; none at the start) |
+| Furniture | bed, shelf, toilet, seat |
+| Machines | solar panel, electrolyser, generator, hydroponics, stem-cell farm, paste dispenser, workbench, fabricator, recycler, mining probe |
+| Structure | wall and floor section, door |
+
+**Machines run by themselves (decided).** Agents build them, maintain them and collect what they produce. Hydroponics and the stem-cell farm grow food without intervention, given water, nutrients and power; the product is gathered from them.
+
+**The recycler (Claude's call).** Turns waste, spoiled food and corpses, with power, into water and nutrients; turns worn-out items into some parts. It closes the loops of a sealed station and makes waste worth collecting.
+
+**The paste dispenser (decided; a stopgap until a better answer is found).** One machine that gives out extremely low quality food for free. It is fuelled by waste or any other organic material, and it is how founders and newcomers without property eat. It serves one agent at a time, so queues of the poor form in front of it. It belongs to nobody, wears like any machine, and gives nothing when nobody has fed or maintained it (Claude's call).
+
+**Furniture satisfies needs (decided).** A bed gives good rest, a toilet takes waste, a seat gives comfort, a shelf stores goods. Furniture is bought or made by the room's owner. Locks are on the roadmap.
+
+**Stats (decided).**
+
+- Every crafted item has stats: quality, and whatever its type defines (a bed's rest value, a weapon's injury, a tool's output multiplier).
+- Stats depend on the crafter's skill, the tool, the machine and luck. A craft can turn out especially good, or flawed.
+- Raw ice, ore and rare earth have no stats. Bulk goods have none either (Claude's call). Food has quality.
+
+**Wear, spoilage and decay.**
+
+- Every item, piece of furniture, machine and structure wears with use and needs parts to repair. Repair applies alike to carried items and fixed machinery, and costs more for complex ones (decided).
+- Food spoils over time and becomes waste (decided).
+- A corpse stays where the agent died, decays, and harms the health and comfort of those nearby until it is removed (decided).
+- Waste left on the floor does the same (Claude's call).
+
+**Ownership and access.** Every good, item, room and machine has an owner. An owner can grant access by agreement. The engine records ownership but does not protect it: anyone present can take anything. Ownership holds only as far as the owner, or someone acting for the owner, notices and responds. Collecting from someone else's machine counts as a take. An agent's scruples and choices rest on who it believes the owner is, which can be wrong (Claude's call).
+
+**Carrying.** An agent can carry only so much, limited by weight and size (decided). A hand truck multiplies it. What does not fit must be left somewhere, which is why storage, guards and porters have a reason to exist.
+
+**Noticing.** An agent busy with something else, or walking past, notices only some of what happens nearby and in little detail. An agent performing observe notices nearly everything in full detail. Watching a place is therefore work, and a take can go unseen. Dwarf Fortress is the model (decided).
+
+**Luck (decided).** Actions can fail or succeed unusually at random: a craft is spoiled or turns out excellent, a machine breaks, a probe is lost. Skill shifts the odds but never removes them.
+
+## 6. Agents
+
+**Needs.** Each need is a level between empty and full. It drains over time or through events, and the emptier it is, the more urgent it becomes. The order follows Maslow: lower levels weigh more when unmet, but higher ones are never switched off entirely (decided).
+
+| Level | Need | How it works |
+| --- | --- | --- |
+| 1 Physiological | Air | Met by breathing station air; no action needed. If station oxygen runs low, health falls fast for everyone. |
+| 1 | Water | Drains steadily. Met by consuming water. |
+| 1 | Food | Drains steadily, faster when walking and working. Met by consuming food; better food fills more. |
+| 1 | Relief | Fills up after eating and drinking (decided). Met at a toilet. Without one the waste ends up on the floor. |
+| 1 | Rest | Drains while awake. Met by rest; a bed makes it fast, the floor slow. When low, actions take longer and fail more. |
+| 1 | Health | Lowered by attacks, unmet needs, bad air, nearby waste and corpses. Recovers slowly through rest while fed. At zero the agent dies. |
+| 2 Safety | Security | The agent's own estimate of what it stands to lose, built from the takes and attacks it suffered, saw or heard of, and scaled by what it owns. Weapons and watchers raise it only as far as the agent has seen them prevent losses (decided). |
+| 2 | Reserves | The agent wants several days' worth of water and food, or goods it trusts it can exchange for them. Below that it prefers saving over spending. |
+| 3 Belonging | Belonging | Drains over time. Met by talking with, giving to or receiving from trusted agents. This is why agents talk unpaid and rumour spreads. |
+| 4 Esteem | Comfort | Met by consuming beyond survival and by good furniture. The level wanted rises with wealth, so demand never stops. Stands in for status until status exists. |
+
+Air and water were one need, "life support", before the review; splitting them follows from air becoming a shared system (Claude's call).
+Deferred: companionship, status, mastery, novelty (see roadmap).
+
+**Traits**, fixed when the agent appears, spread around an average with rare extremes (decided: the four traits; Claude's call: the exact effects). More can be added later.
+
+| Trait | Effect |
+| --- | --- |
+| IQ | Steps looked ahead; number of options and factors weighed; size of the error in its estimates |
+| EQ | How many agents it talks to and how much they tell it; how well it passes knowledge on; how accurately it judges whom to trust |
+| Risk appetite | How strongly a possible loss weighs against a possible gain |
+| Scruples | An inner cost of harming others: taking without consent, attacking, lying, breaking an agreement |
+
+**Property.** Goods, items, rooms, machines and claims (section 8). There is no cash field.
+
+**Knowledge and skill (decided).**
+
+- *Knowledge* is know-that. It transfers by talk and by observation. Kinds: exchange ratios seen; who owns or holds what and where; what an agent did to another; recipes; routines with their observed return; how readily each good is accepted in exchange. Each item carries its source and age, and confidence in it falls with age.
+- *Skill* is know-how per primitive action and recipe. It grows by doing, and more slowly by observing someone more skilled. It cannot be transferred by talk.
+- An action can require both: the recipe as knowledge and the skill to do it well.
+
+**Memory.** A log of significant events involving the agent, and a trust score for each agent it knows. Old events are dropped once they are folded into the trust score (Claude's call). Trust is used in choosing partners, employers, employees and targets, including for revenge.
+
+## 7. Primitive actions
+
+Thirteen simple actions; complex behaviour comes from sequencing and combining them (decided).
+
+| Action | What it does |
+| --- | --- |
+| Move | Walk to another position in the station |
+| Gather | Collect the output of a source: a machine that grows things, or a deposit by way of the mining probe |
+| Craft | Turn inputs into an output by a known recipe, usually with a tool or machine. Covers making, building and repairing. The output has stats. |
+| Consume | Use up a good to meet one's own need |
+| Rest | Sleep and recover, anywhere; well only in a bed |
+| Put | Set down what one carries: on the floor, into furniture, or in place as part of the station |
+| Take | Pick something up, whoever owns it |
+| Give | Hand goods, items or claims to another agent |
+| Attack | Injure another agent; better with a weapon |
+| Observe | Watch a place or an agent; builds knowledge and skill |
+| Talk | Pass knowledge to one or more listeners |
+| Agree | Enter into an agreement with another agent |
+| Operate | Switch a machine, a power connection or the mining probe on or off. Anyone standing at it can do so. |
+
+Notes:
+
+- Building and extending the station is craft (make a section) plus put (set it in place) (decided).
+- Cleaning is take plus put: waste and corpses are carried to a recycler (Claude's call).
+- Talk and observe can have several listeners or watchers at once (decided). This is what lets a school emerge.
+- Talk can pass on something the speaker does not believe (decided). Scruples and the risk of being remembered as a liar hold it in check.
+- Agree needs a way to communicate. In this version the only way is being near each other. Networks, on the roadmap, will lift that (decided).
+- There is no trade, steal, store, guard, teach, rent, lend or clean action.
+- A gift is a give with no agreement. It raises the receiver's trust in the giver.
+- Taking from a person is possible only if that person cannot resist. Robbery is an attack, or a threat (an agreement under pressure), followed by a give or a take (Claude's call).
+
+## 8. Agreements and claims
+
+The owner's guidance: a novel concept; implement carefully, do not overthink.
+
+**Agreements are fully general (decided).** The engine has one agreement mechanism and no agreement types. An agreement has:
+
+- two parties in this version (Claude's call; the data model allows more);
+- a list of terms, each naming a party and an obligation;
+- an obligation is to perform a primitive action with given parameters (what, where, to or for whom), or to refrain from one;
+- each term has a schedule: once, repeating, or conditional on an event or on another term being met;
+- a duration, or open-ended until a party ends it.
+
+Examples that need no special code: "3 water for 1 plant food, now"; "2 food a day while you watch my room and attack anyone who takes from it"; "1 hydrogen a week and I will not attack you"; "1 part a week for access to this room"; "1 water a day for the air you breathe"; "10 parts now, 12 parts back in thirty days"; "1 food per hour while you talk to us about the fabricator recipe".
+
+**Simple terms first (decided).** The data model holds the full term language above from the start. Agents begin with the simple part: exchange now, pay per period for an action, access for payment, and give now for give later. A guard is then someone paid to watch, and whether to attack a taker is the guard's own choice. Refrain terms and terms conditional on outside events are switched on in a later stage of the build, once the simple part produces exchange and roles.
+
+**No enforcement.** A party can fail to perform. The other parties and any witnesses remember it, lower their trust, talk about it and may retaliate.
+
+**Bookkeeping versus knowing (Claude's call).** The engine keeps the true record of every agreement and whether each term was performed, because claims must end at some point and reports need the facts. That record is not visible to agents. A party knows what it experienced itself and otherwise only what it observed or was told. Undetected cheating is possible.
+
+**Claims are transferable (decided).** An obligation not yet performed is a claim held by the party it is owed to. A claim is property: it can be given, counted as wealth and used as payment. It is worth what the holder believes about the debtor. This is the only thing needed for promissory notes, banks, credit expansion and bank runs to become possible.
+
+**How claims behave (Claude's call).**
+
+- Only obligations to give goods or items are transferable. A service owed passes on only if the performer agrees.
+- A claim is a token: an item whose debtor and terms are true and can be read by anyone who inspects it. A spoken "you owe me" can be a lie; a token cannot.
+- The debtor owes whoever holds the token.
+- A token moves like any item, by give or by take.
+- A dead agent's tokens stay with its other property. Killing a creditor does not cancel the debt.
+
+**Making an agreement (Claude's call).** One agent proposes terms (section 9). The other values them by its own needs, knowledge and trust in the proposer, and accepts, rejects or counters once. Agents adjust what they ask for from experience: up after easy acceptance, down after rejection.
+
+## 9. How agents decide
+
+**The brain is a socket (decided).** The world asks every brain the same question in the same form: here is what you know, here are your candidate options, which one? The brain returns one option, or a short sequence it commits to. Nothing else in the simulation depends on how the brain works. A brain can be saved to a file and loaded into another agent or world, and agents with different kinds of brain can share a world.
+
+This version ships one brain, the readable brain described below. A neural brain is the next project (decided). The socket must not assume anything that only the readable brain can provide.
+
+**Where the line runs (Claude's call, after the independent review).**
+
+- *The world side knows only what is physically possible.* It lists the primitive actions open to the agent and the agreement shapes it could propose to those nearby, with no regard to what the agent wants.
+- *The brain side owns everything about wanting:* valuing, choosing quantities, routines, trust, whether to accept an offer, and when to reconsider.
+- *What the brain is shown* is a bounded record: its needs, what it carries and owns, the most relevant things it knows, and who and what is nearby. Bounded, so a network can take it as input.
+- The brain is asked at decision points, not every minute.
+
+**One uniform generator (decided).** Agreement shapes are generated the same way for every primitive action and every good: "you do or do not do this, and I give you that". The test for staying inside design rule 1: no action, good or pattern is singled out anywhere in it. Which shapes are worth proposing, and at what quantities, is the brain's business.
+
+**The readable brain:** short search plus learned routines, with three refinements (decided).
+
+- **Short search.** When it needs to decide, an agent searches a few steps ahead over its candidate options. It values outcomes by its own needs and its own, possibly wrong, knowledge of ratios, risks and people. IQ sets the depth, the number of options and the estimate error.
+- **Routines.** A sequence that paid off is remembered as a routine with its observed return. A routine is knowledge: it spreads by talk and observation and can be outdated.
+- **Good enough beats best.** An agent keeps its current routine while it meets its needs and expectations, and looks for alternatives only when it falls short.
+- **Copy the successful.** When looking, it prefers routines of agents who visibly do well and of agents it trusts.
+- **Necessity drives invention.** The worse an agent is doing, the more likely it experiments with untried sequences.
+- **When to decide.** Only when a routine ends or fails, an agreement is proposed to it, or a need becomes urgent. Otherwise it continues.
+
+**Valuation (Claude's call).** Each agent measures everything in one private unit: expected satisfaction of its own needs.
+
+- *Use value* of a good comes from how empty the needs it serves are, and falls as they fill.
+- *Exchange value* is one lookup, not a chain: how readily the agent believes the good is accepted, times the best ratio it believes it can get into something it currently needs.
+- A good is worth the higher of the two.
+- Durable things are worth the satisfaction they give over a fixed horizon. Knowledge and skill are worth the return of routines the agent actually holds.
+- "Wealth", where needs refer to it, is the agent's own valuation of all it owns.
+- Risk appetite weights possible losses; scruples subtract a cost from harmful actions; trust scales the believed chance that another agent performs.
+- What an agent assumes before it has any experience (trust in strangers, risk of retaliation, how acceptable each good is) are explicit settings.
+
+Valuation is the heart of the project and is built and tested first, with about 20 agents and no space.
+
+## 10. Exchange and money
+
+- The code has no money (decided). All exchange starts as barter; a price is a ratio between two goods at a time.
+- Each agent learns from experience and hearsay how readily each good is accepted by others. A good that is easy to pass on gains exchange value beyond its use.
+- A good has become money when most agents accept it without needing it, in order to pass it on. That is what is measured: the share of goods received that are later given on instead of used. Circulating claims count too. Which good, whether there is one or several, and whether claims come to circulate in its place, is for the simulation to show.
+- **Conservation check.** Every good and item enters the world only through the probe, a recipe or an arriving immigrant, and leaves only through consumption, recipe inputs, wear, spoilage, decay or a declared random loss. Spoiled food and corpses become waste, not nothing. The totals are checked; any other change is a bug.
+
+## 11. Population
+
+- Agents die when health reaches zero. The corpse and everything the agent carried stay where they are. Its rooms, machines and other property become ownerless and belong to whoever takes or occupies them next (Claude's call).
+- The number of founders is a setting; about 300 agents is the size aimed at, not a fixed figure.
+- Immigrants arrive with a few goods and with the knowledge the scenario gives them. They arrive when there is room for them (free sleeping places, food to spare), up to a settable limit (Claude's call).
+- No ageing, households or inheritance in this version.
+
+**Starting scenario (decided).** Who is there at the start, and what they own, know and can do, is set by a scenario, which is data outside the core. This version has one scenario, "founders who know how to survive":
+
+- a small station with rooms, hallways, solar panels, the air and power machines, some food machines, one mining probe (decided) and stocks for the first weeks;
+- every founder knows all recipes and has plain subsistence routines: gather, craft, consume, swap directly with a neighbour;
+- the air and power machines belong to the founders able to maintain them, and contribution agreements with everyone are already in place;
+- other endowments are uneven: a few own rooms, machines and weapons, most own little (Claude's call);
+- one paste dispenser, so that those who own nothing can eat (decided);
+- no founder has a routine for dealing in goods, guarding, taking, lending or teaching. Those have to be found.
+
+Richer seeded scenarios are on the roadmap.
+
+## 12. Output and success
+
+**Event stream.** The simulation's only output is a stream of events: time, actor, action, target, position, parameters and result. Agreements made, performed and broken are events too. 
+
+**Decision log.** A second, optional record of each decision: what the brain was shown, its candidate options and what it chose. This, not the event stream, is the training material for the later neural brain. Reports are computed while the run goes on, so the full streams need not be written during sweeps.
+
+**Reports**, computed from the stream by a separate reporting layer:
+
+- chronicle of notable events;
+- one agent's life history;
+- job labels, from how each agent spent its recent time. This is the only place where composite patterns are recognised and named;
+- exchange ratios over time; share of exchanges with each good on one side;
+- population, deaths by cause, wealth distribution, need satisfaction, state of the shared systems.
+
+**Done when**, over 50 simulated years and several seeds, with no scripting:
+
+1. some agents, but not most, live mostly from exchange or carrying, some from guarding, some from taking against the owner's will;
+2. a medium of exchange has emerged: agents accept some good, or claims, in order to pass them on (section 10);
+3. the population neither dies out nor all settles into the same activity.
+
+The earlier point "prices differ between locations" was dropped with the decision for a single station.
+Each point gets a measurable threshold before the sweeps are built, since every run must answer yes or no.
+Schools, lending and banks are welcome observations, not requirements.
+
+**What "built" means (Claude's call).** The list above is the outcome of an experiment, not a deliverable. The build is finished when the core, the sweeps and the reports exist and give an honest yes or no on each point. Tuning toward three times yes is an open-ended phase after that.
+
+## 13. Left out
+
+See `docs/roadmap.md`. The neural brain is the next project. Kinship and households follow, because the household is the basic economic unit in real societies.
+
+## 14. Technical frame
+
+Rust is decided. The rest of this section is Claude's call.
+
+- **Layout.** A library crate with the simulation and no input or output, and a command-line crate that runs, resumes, sweeps and reports.
+- **Decide, then apply.** Agents that need to decide choose while the world is read-only; the chosen actions are then applied one by one in a seeded random order. This avoids agents changing each other mid-decision and fits Rust's ownership rules.
+- **Data.** Agents, items, agreements, rooms and tiles live in indexed tables and refer to each other by ID, not by reference.
+- **Catalogue and scenario are files.** Item types, recipes and the starting scenario are loaded, not compiled in.
+- **Reproducible.** One seed determines the whole history. One seeded random generator; no dependence on unordered collection iteration.
+- **Settings.** Every tuning value is in one settings file; none are constants in the code.
+- **Save and resume.** The whole world state can be written out and loaded again.
+- **Sweeps.** Many runs with varied settings and seeds, in parallel across CPU cores, each producing a summary against the "done when" list.
+- **Speed.** The aim is a 50-year run of 300 agents within a few minutes on a desktop machine. It is an aim, not a hard limit, and is restated after the first measurements: correct behaviour first, profiling second. Sweeps may use shorter horizons, with full 50-year runs for confirmation. The conservation check runs constantly in tests and at intervals in fast runs.
+- **Tests.** Conservation; same seed gives the same event stream; a small scenario test for each primitive action, for the shared systems, and for agreement making, breach and claim transfer.
+- **Stages (decided).** The build is large, and the answer to the core question must not arrive last.
+  1. Brain socket, valuation and the readable brain, with needs and the catalogue, in a small setup without space.
+  2. The station as rooms on the grid, survival, the shared systems, and the isolated test of paying for air.
+  3. Exchange and simple agreements, with sweeps and reports. **Go or no-go here on money and roles.**
+  4. Refrain and conditional terms, claim tokens changing hands, lying.
+  5. Building and extending the station, full item stats, energy cells.
+
+## 15. Left to the builder
+
+- Concrete numbers: drain rates, yields, recipe quantities, walking speed, wear and spoilage rates, trait distributions, the starting station layout and endowments. They start as reasonable guesses in the settings, catalogue and scenario files and are tuned by sweeps.
+- The search algorithm, pathfinding, and how routines are stored and compared.
+- The formats of the event stream, the settings, catalogue and scenario files and the saved state.
+- Crate choices and module structure.
+- How the reporting layer recognises composite patterns for labels and the chronicle.

@@ -1,0 +1,521 @@
+{
+  "about": {
+    "status": "Reviewed by the owner on 2026-12-01. Kept as the record of that review. The current design is in docs/superpowers/specs/2026-12-01-colony-core-design.md; item texts below are the pre-review versions.",
+    "purpose": "Item-by-item review list for the first version: environment and resources, primitive actions, needs. Edit freely and pass it back; the spec will be adjusted to match.",
+    "how_to_review": "For each item set review.verdict to ok, change or remove, and write what you want in review.comment. Add new items anywhere. Any field may be edited directly.",
+    "fields": {
+      "what": "What the item is, in one sentence.",
+      "how": "How it is implemented in the simulation.",
+      "in_first_version": "true = built now, false = recorded on the roadmap.",
+      "origin": "spec = already in the design document; new = proposed here for the first time."
+    },
+    "numbers": "All quantities (rates, yields, times, capacities) are values in the settings file and are tuned by test runs. This list fixes the rules, not the numbers."
+  },
+
+  "environment": {
+    "time": [
+      {
+        "id": "tick",
+        "what": "The smallest step of time.",
+        "how": "One tick is one game hour. A day is 24 ticks, a year is 365 days. Every action takes a whole number of ticks.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "this might feel choppy, if we have a visual layer later which runs in real time. the aquarium effect is what i want to reach." }
+      }
+    ],
+
+    "locations": [
+      {
+        "id": "habitat",
+        "what": "The space station where almost everyone lives.",
+        "how": "A place holding the housing units, hydroponics units, workshop machines and generators that exist at the start. No deposit. Immigrants arrive here.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "the space station is no fixed environment. it might be built out, enlargened, rooms repurposed. rooms can be filled with furniture which satisfies needs, which must be bought by the owner. rooms can be used as businesses with machines, shelves etc, people can do businesses from their homes. hallways are also populated, the poorest which cannot afford homes might need to sleep there, without beds. could also sleep at their workspaces if they cant afford homes." }
+      },
+      {
+        "id": "ice_field",
+        "what": "A mining site with the only ice deposit.",
+        "how": "A place with one ice deposit and nothing else at the start. Agents can bring or build items there.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "" }
+      },
+      {
+        "id": "ore_rock",
+        "what": "A mining site with the only ore deposit.",
+        "how": "A place with one ore deposit and nothing else at the start. Agents can bring or build items there.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "also contains rare earth materials, used for electronic parts etc" }
+      },
+      {
+        "id": "routes",
+        "what": "The connections between the three locations.",
+        "how": "Each pair of locations has a route with a travel time in ticks and an energy cost per trip. An agent on a route is at neither end; agents on the same route at the same time can observe, talk to, give to, take from and attack each other.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "" }
+      }
+    ],
+
+    "goods": [
+      {
+        "id": "ice",
+        "what": "Raw good, the source of air and water.",
+        "how": "Produced only by gather at the ice field. Used up as an input to the life support recipe.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "ice is h2o, which can be refined via machines into hydrogen (energy source) and air. the process should work the other way around (if later there might other sources of those be obtained)" }
+      },
+      {
+        "id": "ore",
+        "what": "Raw good, the source of all manufactured things.",
+        "how": "Produced only by gather at the ore rock. Used up as an input to the parts recipe.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "just one of multiple resources. needed as a building material for the space station, rooms, and potentially furniture, and maybe can be refined to machine parts." }
+      },
+      {
+        "id": "energy",
+        "what": "Charged cells that power everything.",
+        "how": "Produced by operating a generator (craft with a generator, no goods input; the generator wears). Used up by move, by every recipe and by running a hydroponics unit. Carried and exchanged like any other good.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "every machinery needs it, there are no cells, for the first iteration we just assume all is connected to a power grid. produced by generators which consume h2, or h2 and o2 (or what else you can think of) or solar panels. solar panels can be built and attached to the station, are there at the start, and wear out slowly." }
+      },
+      {
+        "id": "life_support",
+        "what": "Air and water in usable form.",
+        "how": "Produced by the life support recipe from ice and energy. Used up by consume to meet the life support need, and as an input to the food recipe.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "its a machine which produces o2. for the first iteration, we assume there is a vent system which distributes it evenly. in the first iteration, there is no fire system which burns o2, but it will come later possibly" }
+      },
+      {
+        "id": "food",
+        "what": "What agents eat.",
+        "how": "Produced by the food recipe in a hydroponics unit from life support and energy. Used up by consume to meet the food need.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "produced at various machines. there are different kinds of foods of different qualities. later, animals may be implemented. there are hydroponics which consume energy and water, and stem cell farms which have different needs. more to come" }
+      },
+      {
+        "id": "parts",
+        "what": "Manufactured material for making and repairing items.",
+        "how": "Produced by the parts recipe from ore and energy. Used up when an item is made or repaired.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "will do for now, there should also be a more complex to manufacture kind of part which requires rare earth" }
+      }
+    ],
+
+    "recipes": [
+      {
+        "id": "make_life_support",
+        "what": "Turns ice into life support.",
+        "how": "Craft: ice + energy -> life support. Takes ticks. A workshop machine multiplies output per tick.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "remove", "comment": "as described above" }
+      },
+      {
+        "id": "grow_food",
+        "what": "Turns life support into food.",
+        "how": "Craft: life support + energy -> food. Requires a hydroponics unit. Output arrives after a growing time, not at once.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "growing the food is what happens without much intervention in hydroponics. there would rather be maintaining the hydroponics and gathering the product from them" }
+      },
+      {
+        "id": "make_parts",
+        "what": "Turns ore into parts.",
+        "how": "Craft: ore + energy -> parts. Takes ticks. A workshop machine multiplies output per tick.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "dont understand why this is here. its an instance of making items" }
+      },
+      {
+        "id": "generate_energy",
+        "what": "Produces energy cells.",
+        "how": "Craft with a generator: no goods input -> energy. The generator wears with each use, so energy is paid for in parts over time.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "remove", "comment": "automated. building and maintaining the generators is what agents do" }
+      },
+      {
+        "id": "make_item",
+        "what": "Builds any durable item.",
+        "how": "Craft: parts + energy -> one item. Each item type has its own recipe with its own parts cost and build time.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "used for most production type tasks, for some items requires machinery of different type" }
+      },
+      {
+        "id": "repair_item",
+        "what": "Restores a worn item.",
+        "how": "Craft: parts + energy applied to an item -> its condition rises. Cheaper than building a new one.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "pretty accurate already, but applies to differently complex types of items, stationary machinery and carryable items alike" }
+      }
+    ],
+
+    "items": [
+      {
+        "id": "tool",
+        "what": "Hand equipment for work.",
+        "how": "Carried. Multiplies the output of gather and craft for the agent holding it.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "will have multiple different types" }
+      },
+      {
+        "id": "weapon",
+        "what": "Equipment for fighting.",
+        "how": "Carried. Multiplies the injury done by attack and reduces the injury taken when attacked.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "will have multiple different types" }
+      },
+      {
+        "id": "generator",
+        "what": "Machine that produces energy.",
+        "how": "Fixed at a location. Required for the generate energy recipe. One agent operates it at a time.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "", "comment": "" }
+      },
+      {
+        "id": "hydroponics_unit",
+        "what": "Machine that grows food.",
+        "how": "Fixed at a location. Required for the grow food recipe. Holds a limited amount of growing food at once.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "", "comment": "" }
+      },
+      {
+        "id": "workshop_machine",
+        "what": "Machine that speeds up manufacturing.",
+        "how": "Fixed at a location. Multiplies the output of the life support, parts, make item and repair recipes. Expensive, so it only pays off at volume.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "", "comment": "" }
+      },
+      {
+        "id": "housing_unit",
+        "what": "A private room.",
+        "how": "Fixed at a location. An agent with access rests well in it. Also a container: goods put inside are harder to take without access.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "its no fixed item. there rather is furniture which is used by agents." }
+      },
+      {
+        "id": "store_unit",
+        "what": "A lockable storage space.",
+        "how": "Fixed at a location. A container with a capacity. Taking from it without access takes extra ticks and is easier to notice.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "could be a type of furniture. different ones exist, with different quality. also there in the future will be ones which heat or cool and consume energy, or ones which can be locked by owners/keyholders" }
+      },
+      {
+        "id": "cargo_vehicle",
+        "what": "A vehicle for hauling.",
+        "how": "Travels with its operator. Multiplies how much the operator can carry on a route.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "not sure how this will look. maybe a sackkarre?" }
+      }
+    ],
+
+    "rules": [
+      {
+        "id": "deposits",
+        "what": "Raw resources are finite.",
+        "how": "Each deposit has an amount. Gather reduces it. Yield per tick falls as the deposit runs low.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "for the first iteration, deposits wont run out for simplicity purposes, there would just be a limit how much the whole society can extract per time unit" }
+      },
+      {
+        "id": "wear",
+        "what": "Every item wears out.",
+        "how": "Each item has a condition. Use lowers it. A worn item works less well and stops working at zero until repaired.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "" }
+      },
+      {
+        "id": "ownership",
+        "what": "Everything has an owner.",
+        "how": "Each good, item and unit records its owner. The engine does not protect ownership: anyone present can take anything. An owner can grant access to a unit or machine through an agreement.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "" }
+      },
+      {
+        "id": "carrying",
+        "what": "An agent can only carry so much.",
+        "how": "Each good and item has a size; an agent has a carry capacity. What does not fit must be put somewhere.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "possibly determined by weight and size?" }
+      },
+      {
+        "id": "noticing",
+        "what": "Agents see only part of what happens around them.",
+        "how": "An agent doing something else notices each event at its location with a low chance and little detail. An agent performing observe notices with a high chance and full detail.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "dwarf fortress does it well" }
+      },
+      {
+        "id": "luck",
+        "what": "Things go wrong at random.",
+        "how": "Each action has a small chance to fail: a craft is spoiled, a machine breaks, a load is lost on a route. Skill lowers the chance but never to zero.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "as every item has stats also, there could be a chance of success by crafting an especially good one" }
+      },
+      {
+        "id": "conservation",
+        "what": "Nothing appears or vanishes unaccounted for.",
+        "how": "Goods enter only by gather, craft and arriving immigrants, and leave only by consume, recipe inputs, wear and random loss. The totals are checked; any other change is a bug.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "food should spoil, as corpses should." }
+      }
+    ]
+  },
+
+  "actions": [
+    {
+      "id": "move",
+      "what": "Travel to another location.",
+      "how": "The agent leaves its location, spends the route's travel time on the route, then arrives. Uses energy. Carried goods and an operated cargo vehicle go with it.",
+      "requires": "Energy for the trip.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "change", "comment": "i am not sure how this is specced? the agents would move throughout the space station by foot, using calories so to say. travelling to the ore rock or ice field would be something else entirely" }
+    },
+    {
+      "id": "gather",
+      "what": "Extract a raw good from a deposit.",
+      "how": "Each tick spent adds an amount of the deposit's good to what the agent carries and removes it from the deposit. Amount depends on gather skill, tool and how full the deposit is.",
+      "requires": "Being at a location with a deposit; free carry capacity.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "ok", "comment": "hydroponics would also be a deposit so to say. extracted ore and ice would be the only items, which have no stats whatsoever." }
+    },
+    {
+      "id": "craft",
+      "what": "Turn inputs into an output by a recipe.",
+      "how": "The agent picks a recipe it knows. Inputs are removed, and after the recipe's time the output exists and belongs to the agent. Output amount depends on skill in that recipe, tool and machine.",
+      "requires": "Knowing the recipe; the inputs; energy; the machine if the recipe needs one, with access to it.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "change", "comment": "ervery crafted item would have stats also" }
+    },
+    {
+      "id": "consume",
+      "what": "Use up a good for one's own need.",
+      "how": "The good is removed and the matching need is refilled by an amount per unit.",
+      "requires": "Carrying the good.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "ok", "comment": "" }
+    },
+    {
+      "id": "rest",
+      "what": "Sleep and recover.",
+      "how": "Each tick spent refills the rest need and slowly restores health. Inside a housing unit the agent has access to, the refill is fast; anywhere else it is slow and the agent notices almost nothing.",
+      "requires": "Nothing; a housing unit with access to rest well.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "change", "comment": "as stated above, it should not be hard-limited to housing units. agents might be too poor to afford a bed or a room" }
+    },
+    {
+      "id": "put",
+      "what": "Set carried goods down.",
+      "how": "Goods move from the agent to the open floor of its location, or into a container there. Ownership does not change.",
+      "requires": "Carrying the goods; access to the container if one is used.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "ok", "comment": "makes mostly sense, but should also tie in with the building/expanding of the station" }
+    },
+    {
+      "id": "take",
+      "what": "Pick goods up, whoever owns them.",
+      "how": "Goods move from the floor or a container to the agent. Taking from a container without access costs extra ticks and is easier to notice. Goods carried by another agent can be taken only if that agent cannot resist. The engine does not mark the act as theft; the owner and witnesses who notice remember it.",
+      "requires": "Being at the same place as the goods; free carry capacity.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "ok", "comment": "" }
+    },
+    {
+      "id": "give",
+      "what": "Hand something to another agent.",
+      "how": "Goods, an item or a claim move from giver to receiver, and ownership changes. With no agreement behind it, it is a gift and raises the receiver's trust in the giver.",
+      "requires": "Being at the same place as the receiver; owning and holding what is given.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "ok", "comment": "" }
+    },
+    {
+      "id": "attack",
+      "what": "Injure another agent.",
+      "how": "Lowers the target's health by an amount that depends on attack skill and weapons on both sides. The target may be hurt enough to be unable to resist, or die. The attacker can be hurt too.",
+      "requires": "Being at the same place as the target.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "ok", "comment": "dwarf fortress shows how a good system looks like" }
+    },
+    {
+      "id": "observe",
+      "what": "Watch a place or an agent.",
+      "how": "While observing, the agent notices nearly everything at its location in full detail: who is there, what they do, what lies where, exchange ratios. This becomes knowledge. Watching a more skilled agent work also raises the watcher's skill in that action, more slowly than doing it.",
+      "requires": "Nothing.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "ok", "comment": "can be done as active action, but also by walking past something which can be seen, effects less effective." }
+    },
+    {
+      "id": "talk",
+      "what": "Pass knowledge to one or more listeners.",
+      "how": "The speaker picks knowledge items and listeners at the same place. Each listener receives a copy marked with the speaker as source and weighs it by its trust in the speaker. The speaker may pass on something it does not believe. How much gets across depends on the EQ of both sides.",
+      "requires": "Being at the same place as the listeners.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "ok", "comment": "dwarf fortress does it well" }
+    },
+    {
+      "id": "agree",
+      "what": "Make an agreement with another agent.",
+      "how": "One agent proposes terms; the other accepts, rejects or counters once. An accepted agreement is recorded with its terms: who does or refrains from which action, for whom, when, on what condition, for how long. Nothing forces either side to keep it.",
+      "requires": "Being at the same place as the other party.",
+      "in_first_version": true,
+      "origin": "spec",
+      "review": { "verdict": "ok", "comment": "novel concept, imple,emt carefully, dont overthink. in general, might not need to be at the same place as the other party. imagine the 'networks' we implement later, someone could run a job board in some subnet" }
+    }
+  ],
+
+  "needs": {
+    "how_needs_work": {
+      "what": "The common mechanism behind every need.",
+      "how": "Each need is a level between empty and full. It drains over time or through events. The emptier it is, the more urgent it becomes. Following Maslow, a lower level outweighs a higher one when both are unmet: an agent short of air does not care about comfort. An agent with all lower levels met spends its day on the higher ones.",
+      "note": "Research does not support Maslow's strict order (people pursue belonging and status while hungry). Proposed: lower levels weigh more, but higher ones are never switched off entirely.",
+      "review": { "verdict": "ok", "comment": "" }
+    },
+
+    "level_1_physiological": [
+      {
+        "id": "life_support",
+        "what": "Air and water.",
+        "how": "Drains every tick. Refilled by consuming life support. Empty for a few ticks: health falls fast.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "" }
+      },
+      {
+        "id": "food",
+        "what": "Nourishment.",
+        "how": "Drains every tick, more slowly than life support. Refilled by consuming food. Empty for days: health falls.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "food has also shitting as a natural consequence, which is equally important" }
+      },
+      {
+        "id": "rest",
+        "what": "Sleep.",
+        "how": "Drains while awake. Refilled by rest. When low, all actions take longer and fail more often.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "" }
+      },
+      {
+        "id": "health",
+        "what": "Bodily condition.",
+        "how": "Does not drain by itself. Lowered by attacks and by empty life support, food or rest. Recovers slowly through rest while fed. At zero the agent dies. Low health slows all actions.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "change", "comment": "some later stage, this will also simulate body parts. dwarf fortress and rimworld show it" }
+      }
+    ],
+
+    "level_2_safety": [
+      {
+        "id": "security",
+        "what": "Feeling that one's body and property are safe.",
+        "how": "The level wanted grows with what the agent owns. Lowered by takes and attacks it suffered, witnessed or heard of. Raised by evidence that its property is watched and by holding a weapon.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "" }
+      },
+      {
+        "id": "reserves",
+        "what": "Having stocks for bad times.",
+        "how": "The agent wants to hold several days' worth of life support and food, or goods it trusts it can exchange for them. Below that it prefers saving over spending.",
+        "in_first_version": true,
+        "origin": "new",
+        "review": { "verdict": "ok", "comment": "New proposal. Gives agents a reason to save, store and lend, which the stabilising forces in the concept rely on." }
+      }
+    ],
+
+    "level_3_belonging": [
+      {
+        "id": "belonging",
+        "what": "Contact with people one trusts.",
+        "how": "Drains over time. Refilled by talking with, giving to or receiving from agents the agent trusts. Gives agents a reason to talk without payment, which is how rumour spreads.",
+        "in_first_version": true,
+        "origin": "new",
+        "review": { "verdict": "ok", "comment": "New proposal. Cheap to add because trust and talk exist already. Without it nothing motivates unpaid talk." }
+      },
+      {
+        "id": "companionship",
+        "what": "Intimacy.",
+        "how": "A need another agent satisfies, possibly as a paid service.",
+        "in_first_version": false,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "" }
+      }
+    ],
+
+    "level_4_esteem": [
+      {
+        "id": "comfort",
+        "what": "Living better than bare survival.",
+        "how": "Refilled by consuming goods beyond what survival needs and by resting in a housing unit. The level wanted rises with wealth, so demand never stops.",
+        "in_first_version": true,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "Maslow has no comfort level; placed here as a stand-in for status until status exists. Move it if you see it elsewhere." }
+      },
+      {
+        "id": "status",
+        "what": "Standing in the eyes of others.",
+        "how": "Rises with visible wealth and with how many agents trust the agent. Falls when others visibly do better.",
+        "in_first_version": false,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "" }
+      }
+    ],
+
+    "level_5_self_actualisation": [
+      {
+        "id": "mastery",
+        "what": "Getting better at what one does.",
+        "how": "Refilled by gaining skill in the action the agent performs most.",
+        "in_first_version": false,
+        "origin": "new",
+        "review": { "verdict": "ok", "comment": "New proposal, deferred. could implement arts." }
+      },
+      {
+        "id": "novelty",
+        "what": "Experiencing something new.",
+        "how": "Refilled by new places, new goods, new knowledge and untried routines.",
+        "in_first_version": false,
+        "origin": "spec",
+        "review": { "verdict": "ok", "comment": "yes, could be a need which counters boredom" }
+      }
+    ]
+  }
+}
