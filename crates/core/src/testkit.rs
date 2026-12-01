@@ -50,3 +50,13 @@ pub fn world_no_luck(seed: u64) -> (World, SimRng) {
     w.settings.fail_chance_min = 0.0;
     (w, rng(seed))
 }
+
+pub const STATION_CATALOGUE: &str = include_str!("../tests/fixtures/station-catalogue.toml");
+pub const STATION_SCENARIO: &str = include_str!("../tests/fixtures/station-scenario.toml");
+
+/// The frozen station fixture.
+pub fn station_sim(seed: u64) -> crate::sim::Simulation {
+    let cat = parse_catalogue(STATION_CATALOGUE).unwrap();
+    let sc = parse_scenario(STATION_SCENARIO, &cat).unwrap();
+    crate::sim::Simulation::new(settings(), cat, &sc, seed, crate::brain::BrainKind::Random)
+}

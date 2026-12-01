@@ -44,6 +44,85 @@ A problem with a data file is reported with the file, the entry and the key, and
 The two catalogues are separate because the harness has no air, no rooms and no beds: the station's needs would kill its agents.
 A scenario names the catalogue it is written for (`catalogue = ...`); the command line loads that one unless `--catalogue` is given.
 
+## Watching a run
+
+```sh
+cargo run --release -p colony -- run --scenario scenarios/station.toml --days 8 --events ev.jsonl --save s.json
+cargo run --release -p colony -- story --events ev.jsonl --agent 5 --from-day 7
+cargo run --release -p colony -- map --resume s.json
+```
+
+`colony story` prints one agent's life from an event file, one line per action, with runs of the same action folded together (`--from-day`, `--to-day`, `--scenario` to name the objects).
+`colony map` prints the station of a saved run; `colony run --map-every DAYS` prints it during a run.
+
+Agent 5, an owner, on day 7 of seed 1:
+
+```
+day 7 05:52  walk to (17, 1), 1 min
+day 7 05:53  take 1.8 plants from shelf
+day 7 05:54  consume water
+day 7 05:57  relieve oneself on the floor
+day 7 06:02  take 0.0 meat from shelf
+day 7 06:03  consume paste
+day 7 06:10  take 2.8 waste from the floor
+day 7 06:11  make cook
+day 7 06:41  put 2.2 paste on the floor
+day 7 06:42  take 2.2 paste from the floor
+day 7 06:43  take 0.5 waste from the floor
+day 7 06:44  walk to (16, 1), 1 min
+day 7 06:45  rest in bed 480 min x2
+day 7 22:45  consume water
+day 7 22:48  relieve oneself on the floor
+day 7 22:53  put 4 water on the floor
+```
+
+The station on day 8:
+
+```
+day 8
+########################################
+#@L#@L#@L#@L#BL#BL#BL#BL#BL#@L#BL#BL####
+#..#..#..#..#..#..#..#..#..#..#..#..####
+#..#..#..#..#..#..#..#..#..#..#..#..####
+#..#..#..#..#..#..#..#..#..#..#..#..####
+#D##D##D##D##D##D##D##D##D##D##D##D#####
+#......................................#
+#......................................#
+####D##########D###########D#######D####
+#........#............#.........#......#
+#.5.O.O..#.E.G.R.M.W.F#.H.H.H.H.#B@@B..#
+#........#............#.........#......#
+#.......6#............#.........#BBBB..#
+#........#............#.........#......#
+#.2@A2..*#.........4..#.T.T.....#......#
+#........#............#.........#......#
+#.......L#............#.........#......#
+#........#............#.........#......#
+#.......L#............#.........#......#
+#........#............#.........#......#
+#.......L#............#.........#......#
+#........#.SSSSSS.....#.........#......#
+#........#............#.........#......#
+########################################
+S  solar_panel
+E  electrolyser
+G  generator
+H  hydroponics
+T  stem_cell_farm
+P  paste_dispenser
+R  recycler
+M  mining_probe
+W  workbench
+F  fabricator
+B  bed
+A  seat
+O  toilet
+L  shelf
+@  one agent, 2-9  several on one tile, #  wall, .  floor, D  door
+```
+
+Some of what the story shows is the brain at its weakest: goods put on the floor and taken straight back, because the estimate of a move worth nothing comes out a little above nothing.
+
 ## Test
 
 ```sh
