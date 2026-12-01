@@ -1,0 +1,281 @@
+//! The state of the world: agents, sources and the goods ledger.
+
+use rand_distr::{Distribution, Normal};
+use serde::{Deserialize, Serialize};
+
+use crate::data::{Catalogue, NeedKind, Scenario, Settings};
+use crate::needs::Needs;
+use crate::units::{AgentId, DAY, GoodId, Minutes, NeedId, Qty, RecipeId, SourceId};
+
+/// The one random generator of a simulation. Everything random draws from it, in a fixed order.
+pub type SimRng = rand_chacha::ChaCha8Rng;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Traits {
+    pub iq: f64,
+    pub eq: f64,
+    pub risk_appetite: f64,
+    pub scruples: f64,
+}
+
+/// Know-how, each 0 to 1. Grows by doing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Skills {
+    pub gather: f64,
+    /// Indexed by `RecipeId`.
+    pub recipes: Vec<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: AgentId,
+    pub needs: Needs,
+    /// Indexed by `GoodId`.
+    pub holdings: Vec<Qty>,
+    pub traits: Traits,
+    pub skills: Skills,
+    pub known_recipes: Vec<RecipeId>,
+    pub alive: bool,
+    pub died_of: Option<NeedId>,
+}
+
+/// A stand-in for a producing machine: it refills by itself up to a cap.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Source {
+    pub id: SourceId,
+    pub good: GoodId,
+    pub per_day: Qty,
+    pub cap: Qty,
+    pub stock: Qty,
+    /// Production is booked up to this moment.
+    pub at: Minutes,
+    /// Thousandth-minutes of production not yet paid out, so rounding never loses anything.
+    pub remainder: u64,
+    pub owner: Option<AgentId>,
+}
+
+/// Running totals of what entered and left the world, per good.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ledger {
+    pub inflow: Vec<Qty>,
+    pub outflow: Vec<Qty>,
+}
+
+impl Ledger {
+    pub fn add_inflow(&mut self, good: GoodId, qty: Qty) {
+        let x = &mut self.inflow[good.index()];
+        *x = x.saturating_add(qty);
+    }
+    pub fn add_outflow(&mut self, good: GoodId, qty: Qty) {
+        let x = &mut self.outflow[good.index()];
+        *x = x.saturating_add(qty);
+    }
+}
+
+#[derive(thiserror::Error, Debug, PartialEq)]
+#[error("good {good:?}: inflow {inflow:?} - outflow {outflow:?} != held {held:?}")]
+pub struct ConservationError {
+    pub good: GoodId,
+    pub inflow: Qty,
+    pub outflow: Qty,
+    pub held: Qty,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct World {
+    pub now: Minutes,
+    pub settings: Settings,
+    pub catalogue: Catalogue,
+    pub agents: Vec<Agent>,
+    pub sources: Vec<Source>,
+    pub ledger: Ledger,
+}
+
+impl World {
+    pub fn new(settings: Settings, catalogue: Catalogue, scenario: &Scenario, rng: &mut SimRng) -> World {
+        let goods = catalogue.goods.len();
+        let mut ledger = Ledger { inflow: vec![Qty::ZERO; goods], outflow: vec![Qty::ZERO; goods] };
+
+        // Settings are validated to be non-negative and finite, so these cannot fail.
+        let iq = Normal::new(settings.iq_mean, settings.iq_sd).expect("validated settings");
+        let other = Normal::new(0.5, settings.trait_sd).expect("validated settings");
+
+        let mut agents = Vec::with_capacity(scenario.agents as usize);
+        for i in 0..scenario.agents {
+            let traits = Traits {
+                iq: iq.sample(rng),
+                eq: other.sample(rng).clamp(0.0, 1.0),
+                risk_appetite: other.sample(rng).clamp(0.0, 1.0),
+                scruples: other.sample(rng).clamp(0.0, 1.0),
+            };
+            let mut holdings = vec![Qty::ZERO; goods];
+            for (good, qty) in &scenario.endowment {
+                holdings[good.index()] = holdings[good.index()].saturating_add(*qty);
+                ledger.add_inflow(*good, *qty);
+            }
+            agents.push(Agent {
+                id: AgentId(i),
+                needs: Needs::new(&catalogue, scenario.start_fill, Minutes(0)),
+                holdings,
+                traits,
+                skills: Skills { gather: 0.0, recipes: vec![0.0; catalogue.recipes.len()] },
+                known_recipes: scenario.known_recipes.clone(),
+                alive: true,
+                died_of: None,
+            });
+        }
+
+        let mut sources = Vec::with_capacity(scenario.sources.len());
+        for (i, def) in scenario.sources.iter().enumerate() {
+            let stock = def.start.min(def.cap);
+            ledger.add_inflow(def.good, stock);
+            sources.push(Source {
+                id: SourceId(i as u32),
+                good: def.good,
+                per_day: def.per_day,
+                cap: def.cap,
+                stock,
+                at: Minutes(0),
+                remainder: 0,
+                owner: def.owner.map(AgentId),
+            });
+        }
+
+        World { now: Minutes(0), settings, catalogue, agents, sources, ledger }
+    }
+
+    /// Books the source's production up to `to`. What would exceed the cap is never produced.
+    pub fn advance_source(&mut self, id: SourceId, to: Minutes) {
+        let src = &mut self.sources[id.0 as usize];
+        if to <= src.at {
+            return;
+        }
+        let elapsed = to.0 - src.at.0;
+        src.at = to;
+        let numerator = (src.per_day.0 as u128) * (elapsed as u128) + src.remainder as u128;
+        let produced = (numerator / DAY as u128).min(u64::MAX as u128) as u64;
+        src.remainder = (numerator % DAY as u128) as u64;
+        let room = src.cap.saturating_sub(src.stock);
+        let added = Qty(produced).min(room);
+        if added < Qty(produced) {
+            // A full source stops producing; it does not save up for later.
+            src.remainder = 0;
+        }
+        src.stock = src.stock.saturating_add(added);
+        let good = src.good;
+        self.ledger.add_inflow(good, added);
+    }
+
+    pub fn carried_weight(&self, a: AgentId) -> f64 {
+        let agent = &self.agents[a.index()];
+        agent.holdings.iter().zip(&self.catalogue.goods).map(|(q, g)| q.as_f64() * g.weight).sum()
+    }
+
+    /// How full a reserve need is: days of supply of the scarcest survival need, against the target.
+    pub fn reserve_fill(&self, a: AgentId, need: NeedId) -> f64 {
+        reserve_fill(&self.agents[a.index()].holdings, need, &self.catalogue)
+    }
+
+    /// Every good that ever entered and has not left must be held by someone or sit in a source.
+    pub fn check_conservation(&self) -> Result<(), ConservationError> {
+        for g in 0..self.catalogue.goods.len() {
+            let held_by_agents = self.agents.iter().fold(Qty::ZERO, |sum, a| sum.saturating_add(a.holdings[g]));
+            let held = self.sources.iter().filter(|s| s.good.index() == g).fold(held_by_agents, |sum, s| sum.saturating_add(s.stock));
+            let (inflow, outflow) = (self.ledger.inflow[g], self.ledger.outflow[g]);
+            if inflow.0.checked_sub(outflow.0) != Some(held.0) {
+                return Err(ConservationError { good: GoodId(g as u16), inflow, outflow, held });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Shared by the world and by a brain's forecast, which only has holdings to go on.
+pub fn reserve_fill(holdings: &[Qty], need: NeedId, cat: &Catalogue) -> f64 {
+    let target_days = cat.needs[need.index()].target_days;
+    let mut scarcest: Option<f64> = None;
+    for (i, def) in cat.needs.iter().enumerate() {
+        if def.kind != NeedKind::Drain || def.level != 1 || def.drain_per_day <= 0.0 {
+            continue;
+        }
+        let mut supply = 0.0;
+        let mut any_good_fills_it = false;
+        for (good, held) in cat.goods.iter().zip(holdings) {
+            for (n, fill) in &good.effects {
+                if n.index() == i && *fill > 0.0 {
+                    any_good_fills_it = true;
+                    supply += held.as_f64() * fill;
+                }
+            }
+        }
+        if !any_good_fills_it {
+            continue;
+        }
+        let days = supply / def.drain_per_day;
+        scarcest = Some(scarcest.map_or(days, |s: f64| s.min(days)));
+    }
+    match scarcest {
+        Some(days) if target_days > 0.0 => (days / target_days).min(1.0),
+        _ => 1.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testkit::*;
+    use crate::units::*;
+
+    #[test]
+    fn new_world_matches_scenario_and_conserves() {
+        let w = world(1);
+        assert_eq!(w.agents.len(), 20);
+        assert_eq!(w.agents[0].holdings[WATER.index()], Qty::units(2));
+        assert_eq!(w.ledger.inflow[WATER.index()], Qty::units(20 * 2 + 60));
+        assert_eq!(w.check_conservation(), Ok(()));
+    }
+
+    #[test]
+    fn same_seed_same_traits_different_seed_different() {
+        assert_eq!(world(1).agents[7].traits.iq, world(1).agents[7].traits.iq);
+        assert_ne!(world(1).agents[7].traits.iq, world(2).agents[7].traits.iq);
+        assert!(world(1).agents.iter().all(|a| (0.0..=1.0).contains(&a.traits.scruples)));
+    }
+
+    #[test]
+    fn source_fills_to_cap_and_books_inflow() {
+        let mut w = world(1);
+        w.sources[0].stock = Qty::ZERO;
+        w.ledger.inflow[WATER.index()] = Qty::units(40);
+        w.advance_source(SourceId(0), Minutes(360));
+        assert_eq!(w.sources[0].stock, Qty::units(30));
+        w.advance_source(SourceId(0), Minutes(10 * 1440));
+        assert_eq!(w.sources[0].stock, Qty::units(60));
+        assert_eq!(w.ledger.inflow[WATER.index()], Qty::units(40 + 60));
+    }
+
+    #[test]
+    fn source_production_loses_nothing_to_rounding() {
+        let mut w = world(1);
+        w.sources[0].stock = Qty::ZERO;
+        w.sources[0].cap = Qty::units(1_000_000);
+        for m in 1..=1440u64 {
+            w.advance_source(SourceId(0), Minutes(m * 7));
+        }
+        assert_eq!(w.sources[0].stock, Qty(120_000 * 7));
+    }
+
+    #[test]
+    fn reserves_are_the_scarcest_survival_good_over_target_days() {
+        let mut w = world(1);
+        assert!(near(w.reserve_fill(AgentId(0), N_RESERVES), 0.5 / 3.0));
+        w.agents[0].holdings[WATER.index()] = Qty::units(40);
+        assert!(near(w.reserve_fill(AgentId(0), N_RESERVES), 0.8 / 3.0));
+    }
+
+    #[test]
+    fn conservation_error_names_the_good() {
+        let mut w = world(1);
+        w.agents[3].holdings[PLANTS.index()] = Qty::units(99);
+        assert_eq!(w.check_conservation().unwrap_err().good, PLANTS);
+    }
+}

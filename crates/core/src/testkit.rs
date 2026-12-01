@@ -21,3 +21,22 @@ pub fn scenario() -> Scenario {
 pub fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
+
+use crate::units::*;
+use crate::world::{SimRng, World};
+use rand::SeedableRng;
+
+pub const WATER: GoodId = GoodId(0);
+pub const PLANTS: GoodId = GoodId(1);
+pub const MEAL: GoodId = GoodId(2);
+pub const COOK: RecipeId = RecipeId(0);
+pub const N_WATER: usize = 0;
+pub const N_RESERVES: NeedId = NeedId(3);
+
+pub fn rng(seed: u64) -> SimRng {
+    SimRng::seed_from_u64(seed)
+}
+
+pub fn world(seed: u64) -> World {
+    World::new(settings(), catalogue(), &scenario(), &mut rng(seed))
+}

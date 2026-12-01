@@ -5,7 +5,9 @@ pub mod needs;
 #[cfg(test)]
 mod testkit;
 pub mod units;
+pub mod world;
 
 pub use data::*;
 pub use needs::*;
+pub use world::*;
 pub use units::*;
