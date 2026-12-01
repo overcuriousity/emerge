@@ -512,3 +512,28 @@ fn a_recipe_tied_to_a_machine_needs_that_machine() {
     w.grid_up = false;
     assert!(!is_legal(&w, AgentId(0), &craft), "it needs power");
 }
+
+// ---------------------------------------------------------------- found by the final review
+
+#[test]
+fn resting_does_not_undo_a_death_from_bad_air() {
+    let mut sim = with_air(0.0);
+    for i in 0..4 {
+        sim.set_brain(AgentId(i), AnyBrain::Scripted(ScriptedBrain { choice: Choice::Plan(vec![Action::Rest { minutes: 480 }]) }));
+    }
+    let mut sum = Summary::default();
+    sim.run_until(Minutes(2 * DAY), &mut sum);
+    let air = sim.world.catalogue.need("air");
+    assert_eq!(sum.deaths.len(), 4, "{:?}", sum.deaths);
+    // Twenty health a day without air: dead within the first rest, found dead when it ends.
+    assert!(sum.deaths.iter().all(|(_, at, cause)| *cause == air && *at <= Minutes(480)), "{:?}", sum.deaths);
+}
+
+#[test]
+fn a_blackout_reports_each_stop_once() {
+    let mut w = overloaded();
+    let events = tick_to(&mut w, 100, &mut rng());
+    let hydro = w.catalogue.object("hydroponics").unwrap();
+    let stops = infra(&events, |e| matches!(e, InfraEvent::Stopped { object, why: Stop::NoPower } if w.objects[object.index()].kind == hydro));
+    assert_eq!(stops, 2, "{events:?}");
+}

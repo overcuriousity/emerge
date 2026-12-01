@@ -111,15 +111,10 @@ pub fn tick(w: &mut World, now: Minutes, rng: &mut SimRng) -> Vec<InfraEvent> {
     // 1. Who wants to run.
     let n = w.objects.len();
     let mut wants = vec![false; n];
+    let mut why_not: Vec<Option<Stop>> = vec![None; n];
     for (i, want) in wants.iter_mut().enumerate() {
-        let why = blocked(w, i);
-        *want = why.is_none() && !w.catalogue.objects[w.objects[i].kind.index()].processes.is_empty();
-        if let Some(why) = why
-            && w.objects[i].stopped != Some(why)
-        {
-            events.push(InfraEvent::Stopped { object: w.objects[i].id, why });
-        }
-        w.objects[i].stopped = why;
+        why_not[i] = blocked(w, i);
+        *want = why_not[i].is_none() && !w.catalogue.objects[w.objects[i].kind.index()].processes.is_empty();
     }
 
     // 2. Power: the grid is down while what is switched on wants more than what supplies gives.
@@ -142,11 +137,15 @@ pub fn tick(w: &mut World, now: Minutes, rng: &mut SimRng) -> Vec<InfraEvent> {
     for (i, want) in wants.iter().enumerate() {
         let runs = *want && (up || power_of(w, i) <= 0.0);
         w.objects[i].running = runs;
+        // The final reason, the grid included, is reported only when it changes.
+        let why = if *want && !runs { Some(Stop::NoPower) } else { why_not[i] };
+        if let Some(why) = why
+            && w.objects[i].stopped != Some(why)
+        {
+            events.push(InfraEvent::Stopped { object: w.objects[i].id, why });
+        }
+        w.objects[i].stopped = why;
         if !runs {
-            if *want && w.objects[i].stopped != Some(Stop::NoPower) {
-                events.push(InfraEvent::Stopped { object: w.objects[i].id, why: Stop::NoPower });
-                w.objects[i].stopped = Some(Stop::NoPower);
-            }
             continue;
         }
         let o = &mut w.objects[i];

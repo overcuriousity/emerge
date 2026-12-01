@@ -47,7 +47,12 @@ impl Needs {
             return;
         }
         let days = (to.0 - self.at.0) as f64 / DAY as f64;
-        let mut harmful_need_empty = false;
+        // An empty ambient need (the air) harms too, though the tick does the harm.
+        let mut harmful_need_empty = cat
+            .needs
+            .iter()
+            .zip(&self.fill)
+            .any(|(def, fill)| def.kind == NeedKind::Ambient && *fill <= 0.0 && def.health_loss_per_day_when_empty > 0.0);
         let health_before = self.health;
         for (def, fill) in cat.needs.iter().zip(self.fill.iter_mut()) {
             // A pressure need does not change by itself but costs health while empty.
@@ -81,7 +86,8 @@ impl Needs {
         let lost = (health_before - self.health).max(0.0);
         let faded = if s.stress_half_life_minutes > 0.0 { self.stress * 0.5f64.powf(days * DAY as f64 / s.stress_half_life_minutes) } else { 0.0 };
         self.stress = (faded + lost * s.stress_per_health_lost).clamp(0.0, 1.0);
-        if resting && !harmful_need_empty {
+        // Rest heals the living, never the dead: health that reached 0 stays there.
+        if resting && !harmful_need_empty && health_before > 0.0 && self.health > 0.0 {
             self.health += s.health_recovery_per_day * days;
         }
         self.health = self.health.clamp(0.0, 1.0);
