@@ -301,3 +301,100 @@ fn a_machine_is_expected_to_finish_whole_runs_in_order_as_the_world_does() {
     let later = forecast(&forecast(&o, &Action::Rest { minutes: 60 }, &cat, &s), &Action::Rest { minutes: 480 }, &cat, &s);
     assert_eq!(plants_after(&later), Qty::units(6), "two more whole runs, the progress carried over");
 }
+
+// ---------------------------------------------------------------- the forecast sees what the world does over time
+
+fn with_electrolyser(oxygen: f64) -> World {
+    build_station_with(1, BrainKind::Random, |cat, sc, _| {
+        sc.air = vec![(cat.good("oxygen").unwrap(), Qty::from_f64(oxygen))];
+        sc.objects.push(ObjectPlacement { kind: cat.object("electrolyser").unwrap(), pos: at(2, 2), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+    })
+    .world
+}
+
+#[test]
+fn the_forecast_breathes_as_the_world_does() {
+    let mut w = with_electrolyser(3.0);
+    let oxygen = good(&w.catalogue, "oxygen");
+    let air = w.catalogue.need("air").unwrap().index();
+    let o = observe(&w, AgentId(0));
+    assert_eq!(o.air[oxygen.index()], Qty::units(3));
+    // Four agents, 0.5 a day each, against two days' worth: 3 of 4 units is a fill of 0.75.
+    assert!((o.needs[air] - 0.75).abs() < 1e-9, "{}", o.needs[air]);
+    let f = forecast(&o, &Action::Rest { minutes: 480 }, &w.catalogue, &w.settings);
+    tick(&mut w, Minutes(480), &mut rand::SeedableRng::seed_from_u64(1));
+    assert!(f.air[oxygen.index()].0.abs_diff(w.air[oxygen.index()].0) <= 1, "{:?} vs {:?}", f.air[oxygen.index()], w.air[oxygen.index()]);
+    assert!((f.needs[air] - w.agents[0].needs.fill[air]).abs() < 1e-3, "{} vs {}", f.needs[air], w.agents[0].needs.fill[air]);
+}
+
+#[test]
+fn feeding_a_machine_that_vents_is_expected_to_raise_the_air() {
+    let w = with_electrolyser(3.0);
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let (oxygen, water) = (good(cat, "oxygen"), good(cat, "water"));
+    let e = object_of(&w, "electrolyser");
+    let o = observe(&w, AgentId(0));
+    let rest = |o: &Observation| forecast(o, &Action::Rest { minutes: 480 }, cat, s);
+    let fed = rest(&forecast(&o, &Action::Put { good: water, into: Some(e) }, cat, s));
+    let idle = rest(&o);
+    // Two water make one oxygen, all of it in the air (breathing is rounded per forecast step).
+    assert!((fed.air[oxygen.index()].0 - idle.air[oxygen.index()].0).abs_diff(1000) <= 5);
+    let air = cat.need("air").unwrap().index();
+    assert!(fed.needs[air] > idle.needs[air]);
+}
+
+#[test]
+fn feeding_the_electrolyser_is_worth_something_when_air_is_short() {
+    // Not when the air is plentiful: then the water is better kept.
+    for (oxygen, worth_it) in [(2.0, true), (100.0, false)] {
+        let w = with_electrolyser(oxygen);
+        let (cat, s) = (&w.catalogue, &w.settings);
+        let water = good(cat, "water");
+        let e = object_of(&w, "electrolyser");
+        let o = observe(&w, AgentId(0));
+        let rest = Action::Rest { minutes: 480 };
+        let fed = forecast(&forecast(&o, &Action::Put { good: water, into: Some(e) }, cat, s), &rest, cat, s);
+        let rested = forecast(&o, &rest, cat, s);
+        let rate = |end: &Observation| colony_core::brain::readable::rate_between(&o, end, cat, s);
+        assert_eq!(rate(&fed) > rate(&rested) + 1e-4, worth_it, "oxygen {oxygen}: fed {} vs rested {}", rate(&fed), rate(&rested));
+    }
+}
+
+#[test]
+fn the_forecast_counts_a_fouled_room() {
+    let w = build_station_with(1, BrainKind::Random, |cat, sc, _| {
+        let waste = cat.good("waste").unwrap();
+        cat.goods[waste.index()].fouls = 1.0;
+        let comfort = cat.need("comfort").unwrap();
+        cat.needs[comfort.index()].fouled = true;
+        sc.objects.push(ObjectPlacement { kind: cat.object("toilet").unwrap(), pos: at(1, 3), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+    })
+    .world;
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let comfort = cat.need("comfort").unwrap().index();
+    let toilet = object_of(&w, "toilet");
+    let mut o = observe(&w, AgentId(0));
+    o.needs[cat.need("relief").unwrap().index()] = 0.0;
+    let after = |first: Action| forecast(&forecast(&o, &first, cat, s), &Action::Rest { minutes: 480 }, cat, s);
+    let floor = after(Action::Relieve { at: None });
+    let toilet = after(Action::Relieve { at: Some(toilet) });
+    assert!(floor.needs[comfort] < toilet.needs[comfort] - 1e-3, "{} vs {}", floor.needs[comfort], toilet.needs[comfort]);
+    assert!(floor.health < toilet.health);
+}
+
+#[test]
+fn the_forecast_expects_food_in_hand_to_spoil() {
+    let w = build_station_with(1, BrainKind::Random, |cat, _, _| {
+        let plants = cat.good("plants").unwrap();
+        cat.goods[plants.index()].spoils_into = cat.good("waste");
+        cat.goods[plants.index()].spoil_per_day = 0.5;
+    })
+    .world;
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let (plants, waste) = (good(cat, "plants"), good(cat, "waste"));
+    let o = observe(&w, AgentId(0));
+    let f = forecast(&o, &Action::Rest { minutes: 1440 / 2 }, cat, s);
+    // Half a day at half a share a day, compounding as the world's ticks do: e^-0.25 of the two plants.
+    assert!((f.holdings[plants.index()].as_f64() - 2.0 * (-0.25f64).exp()).abs() < 0.01, "{:?}", f.holdings[plants.index()]);
+    assert!(f.holdings[waste.index()] > Qty::ZERO);
+}

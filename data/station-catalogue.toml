@@ -200,7 +200,8 @@ power = -2.0
 [[object]]
 key = "electrolyser"
 input_cap = 40.0
-output_cap = 40.0
+# A large hydrogen tank: when it is full the electrolyser stops, and with it the air.
+output_cap = 400.0
 wear_per_day = 0.0005
 repair = [{ good = "parts", qty = 1.0 }]
 vents_to_air = ["oxygen"]

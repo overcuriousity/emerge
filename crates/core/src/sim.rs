@@ -37,6 +37,9 @@ struct Course {
     /// The action waiting at the end of the walk; none for a move chosen for its own sake.
     #[serde(default)]
     waiting: Option<Action>,
+    /// What the agent saw before each step of the choice so far, the first being `before`.
+    #[serde(default)]
+    states: Vec<Observation>,
 }
 
 /// The wake-ups of the infrastructure carry this in place of an agent.
@@ -250,13 +253,19 @@ impl Simulation {
             };
             if carry_on && action::is_legal(&self.world, id, &next) {
                 self.courses[i].rest.remove(0);
+                self.courses[i].states.push(observation);
                 return next;
             }
         }
 
         let course = std::mem::take(&mut self.courses[i]);
-        if let Some(before) = &course.before {
-            self.brains[i].feedback(before, &observation, &course.done, course.rest.is_empty());
+        if course.before.is_some() {
+            let mut states = course.states;
+            if states.is_empty() {
+                states.extend(course.before.clone());
+            }
+            states.push(observation.clone());
+            self.brains[i].feedback_steps(&states, &course.done, course.rest.is_empty());
         }
 
         let candidates = action::candidates(&self.world, id);
@@ -264,7 +273,7 @@ impl Simulation {
         let mut plan = usable_plan(&choice, &candidates, &self.world, id);
         sink.decision(&DecisionRecord { observation: observation.clone(), candidates, choice });
         let first = plan.remove(0);
-        self.courses[i] = Course { current: None, rest: plan, done: Vec::new(), before: Some(observation), ..Course::default() };
+        self.courses[i] = Course { current: None, rest: plan, done: Vec::new(), before: Some(observation.clone()), states: vec![observation], ..Course::default() };
         first
     }
 

@@ -227,11 +227,8 @@ impl World {
     /// How full an ambient need is for everyone: what the air holds against what all the living
     /// breathe over `ambient_buffer_days`. Full when nobody is alive.
     pub fn ambient_fill(&self, need: NeedId) -> f64 {
-        let def = &self.catalogue.needs[need.index()];
-        let Some(good) = def.good else { return 1.0 };
-        let living = self.agents.iter().filter(|a| a.alive).count() as f64;
-        let wanted = living * def.per_agent_per_day.as_f64() * self.settings.ambient_buffer_days;
-        if wanted <= 0.0 { 1.0 } else { (self.air[good.index()].as_f64() / wanted).min(1.0) }
+        let living = self.agents.iter().filter(|a| a.alive).count();
+        ambient_fill_from(&self.air, living, &self.catalogue.needs[need.index()], &self.settings)
     }
 
     /// Sets every living agent's ambient needs from the air.
@@ -375,6 +372,14 @@ impl World {
 /// What a brain is shown and what it forecasts.
 pub fn reserve_fill_net(holdings: &[Qty], fill: &[f64], need: NeedId, cat: &Catalogue, s: &Settings) -> f64 {
     reserve_fill_less(holdings, Some(fill), need, cat, s)
+}
+
+/// How full an ambient need is, from what the air holds and how many breathe. Shared by the world
+/// and by a brain's forecast.
+pub fn ambient_fill_from(air: &[Qty], living: usize, def: &crate::data::NeedDef, s: &Settings) -> f64 {
+    let Some(good) = def.good else { return 1.0 };
+    let wanted = living as f64 * def.per_agent_per_day.as_f64() * s.ambient_buffer_days;
+    if wanted <= 0.0 { 1.0 } else { (air.get(good.index()).copied().unwrap_or_default().as_f64() / wanted).min(1.0) }
 }
 
 /// Shared by the world and by a brain's forecast, which only has holdings to go on.

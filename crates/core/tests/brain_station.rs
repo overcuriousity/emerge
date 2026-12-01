@@ -279,3 +279,38 @@ fn goods_in_hand_count_with_the_pressure_using_them_would_build() {
     let best = &search(&o, &candidates(&w, AgentId(0)), cat, &w.settings, &mut SimRng::seed_from_u64(1))[0];
     assert!(!matches!(best.actions[0], Action::Rest { .. } | Action::RestAt { .. }), "{best:?}");
 }
+
+#[test]
+fn three_rests_are_worth_no_more_per_minute_than_one() {
+    // Found tracing the station: measured against idling for a whole day, a day of rest looked ten
+    // times better per minute than one rest, so agents slept through thirst and through the air
+    // running out. Each step is now measured against idling for that step.
+    let w = with_chain(&[], |_, _, _| {});
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let mut o = observe(&w, AgentId(0));
+    o.needs[cat.need("rest").unwrap().index()] = 0.95;
+    let rest = Action::Rest { minutes: 480 };
+    let c = candidates(&w, AgentId(0));
+    let one = colony_core::brain::readable::expected_rate(&[rest], &o, &c, cat, s).unwrap();
+    let three = colony_core::brain::readable::expected_rate(&[rest, rest, rest], &o, &c, cat, s).unwrap();
+    assert!(three <= one * 1.5, "one rest {one}, three {three}");
+}
+
+#[test]
+fn a_routine_learns_its_rate_step_by_step() {
+    let w = with_chain(&[], |_, _, _| {});
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let mut o = observe(&w, AgentId(0));
+    o.needs[cat.need("rest").unwrap().index()] = 0.95;
+    let rest = Action::Rest { minutes: 480 };
+    let c = candidates(&w, AgentId(0));
+    let mut states = vec![o.clone()];
+    for _ in 0..3 {
+        let next = forecast(states.last().unwrap(), &rest, cat, s);
+        states.push(next);
+    }
+    let mut b = ReadableBrain::new(cat, s);
+    b.feedback_steps(&states, &[rest, rest, rest], true);
+    let expected = colony_core::brain::readable::expected_rate(&[rest, rest, rest], &o, &c, cat, s).unwrap();
+    assert!((b.routines[0].mean_rate - expected).abs() < 1e-9, "{} vs {expected}", b.routines[0].mean_rate);
+}

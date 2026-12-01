@@ -83,6 +83,11 @@ pub struct Observation {
     pub floor: Vec<Qty>,
     #[serde(default)]
     pub grid_up: bool,
+    /// What the station's shared air holds, per good, and how many breathe it.
+    #[serde(default)]
+    pub air: Vec<Qty>,
+    #[serde(default)]
+    pub living: u32,
 }
 
 pub fn observe(w: &World, a: AgentId) -> Observation {
@@ -149,6 +154,8 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         objects,
         floor,
         grid_up: w.grid_up,
+        air: w.air.clone(),
+        living: w.agents.iter().filter(|a| a.alive).count() as u32,
     }
 }
 
@@ -164,6 +171,13 @@ pub trait Brain {
     /// Called when a choice has run its course. `done` are the actions actually finished;
     /// `completed` is false if the choice was cut short.
     fn feedback(&mut self, before: &Observation, after: &Observation, done: &[Action], completed: bool);
+    /// As `feedback`, with what the agent saw before each finished step and after the last, so
+    /// that a brain can judge each step on its own. By default only the first and last count.
+    fn feedback_steps(&mut self, states: &[Observation], done: &[Action], completed: bool) {
+        if let (Some(first), Some(last)) = (states.first(), states.last()) {
+            self.feedback(first, last, done, completed);
+        }
+    }
     /// Asked between the steps of a plan: carry on, or stop and decide afresh?
     /// `start` is what the brain saw when it chose the plan.
     fn carry_on(&mut self, _start: &Observation, _now: &Observation) -> bool {
@@ -217,6 +231,13 @@ impl Brain for AnyBrain {
             AnyBrain::Random(b) => b.feedback(before, after, done, completed),
             AnyBrain::Scripted(b) => b.feedback(before, after, done, completed),
             AnyBrain::Readable(b) => b.feedback(before, after, done, completed),
+        }
+    }
+    fn feedback_steps(&mut self, states: &[Observation], done: &[Action], completed: bool) {
+        match self {
+            AnyBrain::Random(b) => b.feedback_steps(states, done, completed),
+            AnyBrain::Scripted(b) => b.feedback_steps(states, done, completed),
+            AnyBrain::Readable(b) => b.feedback_steps(states, done, completed),
         }
     }
     fn carry_on(&mut self, start: &Observation, now: &Observation) -> bool {

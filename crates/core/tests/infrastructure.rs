@@ -211,9 +211,10 @@ fn operate_works_from_the_run_loop_at_a_door() {
 #[test]
 fn the_harness_has_no_infrastructure_events() {
     // Recorded on main before stage 2 changed the run loop (random: 0xda74_7c6f_87cc_4bd4, readable:
-    // 0x6fe5_6d43_9f0f_a51c). The readable value was recorded again after the brain stopped counting
-    // food needed now as a reserve (Task 10), which changes what stage 1 brains decide.
-    for (brain, hash, events) in [(BrainKind::Readable, 0x99f4_4ea4_6571_4fc1_u64, 99_438), (BrainKind::Random, 0xda74_7c6f_87cc_4bd4, 3_952)] {
+    // 0x6fe5_6d43_9f0f_a51c). The readable value was recorded again after brain fixes that change what
+    // stage 1 brains decide: food needed now is not a reserve (Task 10), and each step of a plan is
+    // measured against idling for that step (after the final review).
+    for (brain, hash, events) in [(BrainKind::Readable, 0x095b_818f_62e0_7f62_u64, 96_948), (BrainKind::Random, 0xda74_7c6f_87cc_4bd4, 3_952)] {
         let mut s = build(1, brain);
         let mut v = VecSink::default();
         s.run_until(Minutes(30 * DAY), &mut v);

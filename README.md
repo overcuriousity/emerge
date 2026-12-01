@@ -140,27 +140,36 @@ On the development machine, `scenarios/station.toml`, 40 agents with readable br
 
 | Simulated | Wall clock | Alive at the end |
 | --- | --- | --- |
-| 1 year | 3.3 s | 0 of 40 (all dead by day 11) |
-| 10 years | 5.1 s | 0 of 40 |
-| 9 days with ample air, all alive | 2.7 s | 40 of 40 |
+| 1 year, seeds 1 / 2 / 3 | 15 s / 18 s / 14 s | 0 of 40 (all dead within about 25 days) |
+| 9 days, all 40 alive | 2.7 s | 40 of 40 |
 
-The yearly times are short only because everyone is dead within two weeks.
+The yearly times are short only because everyone is dead within a month.
 A station with 40 living agents costs about 0.3 s per simulated day, so about 110 s per year.
 
-**The station does not survive in this stage, and why.**
-The air starts at 40 units of oxygen and 40 agents breathe 8 a day.
-Nobody puts water into the electrolyser that would make more, because no agent has a reason to keep a shared machine running: air reaches everyone whoever pays for it.
-On seed 1, 33 of 40 die of the air on days 10 and 11.
-This is open point 2 of the stage 2 plan: paying for air and maintaining machines need exchange and agreements, which come in stage 3.
-The acceptance tests that need the station to live (`the_station_keeps_most_founders_alive_for_two_years`, `the_air_holds`, `nobody_fouls_the_floor_for_long`) are kept with the plan's thresholds and marked ignored with this reason.
+**The station does not survive yet.** What the traces showed, in the order it was found and fixed:
 
-With the air topped up by hand (100,000 units, a diagnostic only), everyone is still dead by about day 35, of thirst and of rooms fouled by waste and bodies, while hundreds of units of water stand on unowned shelves.
-Agents spend about 96% of their time resting.
-The trace shows why: a plan's gain per minute is measured against having done nothing for the plan's whole length, and since unmet needs weigh by their emptiness squared, a 24-hour plan is measured against a very bad 24-hour idle.
-So three 8-hour rests score about ten times better per minute than one, and an agent's water often runs out inside the last of them, before `carry_on` is asked.
-Changing that measure changes the stage 1 brain, so it is left to the owner.
+1. The brain could not foresee anything the world does over time: the air being breathed, machines venting into it, food spoiling in hand, a fouled room.
+   So no agent could see that feeding the electrolyser keeps the air, and agents relieved themselves on the floor freely.
+   The forecast now does all four, from what the observation shows (the air, how many breathe, the floor of the room).
+2. A plan was measured against idling for its whole length.
+   Since unmet needs weigh by their emptiness squared, a day of rest looked ten times better per minute than one rest, and agents slept through thirst and through the air running out.
+   Each step is now measured against idling for that step, both when searching and when a routine learns what it earned.
+3. With those fixed, agents feed the electrolyser every day, but it stood still because its hydrogen tank (40 units) was full; the tank now holds 400.
+   On seeds 1 and 2 nobody dies of the air any more; on seed 3, 21 of 40 still do.
 
-Three defects of the brain were found by tracing deaths and are fixed, each with a test: the forecast expected machines to produce from inputs short of one whole run (a hungry agent chased paste that was never made and died of thirst beside 82 units of ice); eating food one needs now counted as spending reserves, which outweighed starvation; and goods in hand counted as if used without the relief pressure using them builds, so using them looked worse than holding them.
+What kills them now is thirst, and rooms fouled by waste and bodies (reported as an unknown cause).
+Water is the next shortage: the drinking, the farms and now the air all draw on it, and the ice from the probe and the water from the recycler do not keep up.
+Balancing the station's water is tuning for the owner.
+
+Agents still rest about 94% of the time.
+Part of it is the plan's floor rest (0.06 an hour, so about 17 hours of rest a day without a bed, and there are 20 beds for 40 agents).
+
+Five defects of the brain were found by tracing deaths and are fixed, each with a test:
+- the forecast expected machines to produce from inputs short of one whole run;
+- eating food one needs now counted as spending reserves, which outweighed starving;
+- goods in hand counted as if used without the relief pressure using them builds;
+- the forecast did not see what time does (above, 1);
+- long plans were favoured by their length (above, 2).
 
 ### Stage 1: the harness
 

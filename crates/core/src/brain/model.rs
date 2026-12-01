@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use crate::needs::Needs;
 use crate::object::ObjectTypeDef;
-use crate::units::{GoodId, HOUR, Minutes, NO_ROOM, NeedId, ObjectId, Qty, RecipeId};
-use crate::world::reserve_fill_net;
+use crate::units::{DAY, GoodId, HOUR, Minutes, NO_ROOM, NeedId, ObjectId, Qty, RecipeId};
+use crate::world::{ambient_fill_from, reserve_fill_net};
 
 fn minutes_of(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings) -> u64 {
     let m = match *action {
@@ -111,7 +111,7 @@ fn would_produce(view: &ObjectView, def: &ObjectTypeDef, to: Minutes) -> bool {
 /// Brings a machine's view up to `to`: the runs it is expected to finish meanwhile, whole runs in
 /// turn as the world does them, each needing its whole inputs (the air's counted as there), room
 /// for its whole outputs and, if it draws power, a live grid. Progress carries over.
-fn settle(view: &mut ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: bool) {
+fn settle(view: &mut ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: bool, mut air: Option<&mut [Qty]>) {
     if !would_produce(view, def, to) {
         view.as_of = view.as_of.max(to);
         return;
@@ -121,7 +121,14 @@ fn settle(view: &mut ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: bool
     loop {
         let p = &def.processes[view.next_process % def.processes.len()];
         let can_run = (p.power <= 0.0 || grid_up)
-            && p.inputs.iter().all(|(g, q)| def.draws_from_air.contains(g) || view.inputs[g.index()] >= *q)
+            && p.inputs.iter().all(|(g, q)| {
+                if def.draws_from_air.contains(g) {
+                    // Without the air at hand (a quick look at one machine), it counts as there.
+                    air.as_deref().is_none_or(|air| air[g.index()] >= *q)
+                } else {
+                    view.inputs[g.index()] >= *q
+                }
+            })
             && p.outputs.iter().all(|(g, q)| def.vents_to_air.contains(g) || view.outputs[g.index()].saturating_add(*q) <= def.output_cap);
         if !can_run {
             // A stopped machine makes no progress.
@@ -135,11 +142,15 @@ fn settle(view: &mut ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: bool
         for (g, q) in &p.inputs {
             if !def.draws_from_air.contains(g) {
                 view.inputs[g.index()] = view.inputs[g.index()].saturating_sub(*q);
+            } else if let Some(air) = air.as_deref_mut() {
+                air[g.index()] = air[g.index()].saturating_sub(*q);
             }
         }
         for (g, q) in &p.outputs {
             if !def.vents_to_air.contains(g) {
                 view.outputs[g.index()] = view.outputs[g.index()].saturating_add(*q);
+            } else if let Some(air) = air.as_deref_mut() {
+                air[g.index()] = air[g.index()].saturating_add(*q);
             }
         }
         view.next_process = (view.next_process + 1) % def.processes.len();
@@ -150,7 +161,7 @@ fn settle(view: &mut ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: bool
 fn current<'a>(view: &'a ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: bool) -> std::borrow::Cow<'a, ObjectView> {
     if would_produce(view, def, to) {
         let mut v = view.clone();
-        settle(&mut v, def, to, grid_up);
+        settle(&mut v, def, to, grid_up, None);
         std::borrow::Cow::Owned(v)
     } else {
         std::borrow::Cow::Borrowed(view)
@@ -161,6 +172,62 @@ fn current<'a>(view: &'a ObjectView, def: &ObjectTypeDef, to: Minutes, grid_up: 
 /// a test comparing a forecast with the world.
 pub fn settled(obs: &Observation, cat: &Catalogue) -> Vec<ObjectView> {
     obs.objects.iter().map(|v| current(v, &cat.objects[v.kind.index()], obs.now, obs.grid_up).into_owned()).collect()
+}
+
+/// What the world does to the agent and what it sees while time passes, from what the observation
+/// shows: machines that vent into or draw from the air run, everyone breathes, ambient needs follow
+/// the air, food in hand spoils, and a fouled room drags down health and the needs it fouls.
+/// Whatever the world does over time, a brain should be able to expect.
+fn pass_time(out: &mut Observation, needs: &mut Needs, from: Minutes, cat: &Catalogue, s: &Settings) {
+    let minutes = out.now.0.saturating_sub(from.0);
+    if minutes == 0 {
+        return;
+    }
+    let days = minutes as f64 / DAY as f64;
+    let (now, grid_up) = (out.now, out.grid_up);
+    if out.air.len() == cat.goods.len() {
+        let Observation { objects, air, .. } = out;
+        for view in objects.iter_mut() {
+            let def = &cat.objects[view.kind.index()];
+            if (!def.vents_to_air.is_empty() || !def.draws_from_air.is_empty()) && would_produce(view, def, now) {
+                settle(Arc::make_mut(view), def, now, grid_up, Some(air));
+            }
+        }
+        for def in &cat.needs {
+            if let (NeedKind::Ambient, Some(g)) = (def.kind, def.good) {
+                let used = Qty::from_f64(out.living as f64 * def.per_agent_per_day.as_f64() * days);
+                out.air[g.index()] = out.air[g.index()].saturating_sub(used);
+            }
+        }
+        for (i, def) in cat.needs.iter().enumerate() {
+            if def.kind == NeedKind::Ambient {
+                let fill = ambient_fill_from(&out.air, out.living as usize, def, s);
+                needs.fill[i] = fill;
+                if fill <= 0.0 {
+                    needs.health = (needs.health - def.health_loss_per_day_when_empty * days).max(0.0);
+                }
+            }
+        }
+    }
+    for (g, def) in cat.goods.iter().enumerate() {
+        if let (Some(into), true) = (def.spoils_into, def.spoil_per_day > 0.0) {
+            let part = scaled(out.holdings[g], 1.0 - (-def.spoil_per_day * days).exp());
+            out.holdings[g] = out.holdings[g].saturating_sub(part);
+            out.holdings[into.index()] = out.holdings[into.index()].saturating_add(part);
+        }
+    }
+    if out.room.is_some() {
+        let foulness: f64 = out.floor.iter().zip(&cat.goods).map(|(q, g)| q.as_f64() * g.fouls).sum();
+        let harm = foulness * s.foul_health_per_day * days;
+        if harm > 0.0 {
+            needs.health = (needs.health - harm).max(0.0);
+            for (i, def) in cat.needs.iter().enumerate() {
+                if def.fouled {
+                    needs.fill[i] = (needs.fill[i] - harm).max(0.0);
+                }
+            }
+        }
+    }
 }
 
 /// The expected observation after doing `action`: walk to its place first, if it has one; clock
@@ -180,10 +247,13 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
         // The brain carries no map: it knows it stands at this object, and nothing new of the rest.
         // Machines elsewhere are brought up to date only when they are looked at.
         let def = &cat.objects[out.objects[v].kind.index()];
-        let view = Arc::make_mut(&mut out.objects[v]);
+        let (now, grid_up) = (out.now, out.grid_up);
+        let Observation { objects, air, .. } = &mut out;
+        let view = Arc::make_mut(&mut objects[v]);
         view.walk_minutes = 0;
         view.tiles = 0;
-        settle(view, def, out.now, out.grid_up);
+        let air = if air.len() == cat.goods.len() { Some(air.as_mut_slice()) } else { None };
+        settle(view, def, now, grid_up, air);
     }
 
     match *action {
@@ -310,6 +380,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
         Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } | Action::Operate { .. } => {}
     }
 
+    pass_time(&mut out, &mut needs, obs.now, cat, s);
     out.health = needs.health;
     out.stress = needs.stress;
     out.needs = needs.fill;
