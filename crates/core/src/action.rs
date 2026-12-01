@@ -1,0 +1,289 @@
+//! The primitive actions of the harness: what is possible, and what each does.
+//!
+//! This module knows only what is physically possible. What an agent wants is the brain's business.
+
+use rand::RngExt;
+use serde::{Deserialize, Serialize};
+
+use crate::units::{AgentId, GoodId, Minutes, Qty, RecipeId, SourceId};
+use crate::world::{SimRng, World};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    Gather { source: SourceId },
+    Craft { recipe: RecipeId },
+    Consume { good: GoodId },
+    Rest { minutes: u32 },
+    /// Doing nothing. Always possible, so an agent is never without an option.
+    Wait { minutes: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Outcome {
+    Done,
+    Got { good: GoodId, qty: Qty },
+    Failed,
+}
+
+/// Below this free carry weight an agent counts as fully loaded.
+const NO_ROOM: f64 = 1e-9;
+
+/// Every action physically open to the agent now, in a fixed order: Gather by source,
+/// Craft by recipe, Consume by good, Rest by option, then one Wait. Never empty.
+pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
+    let mut out = Vec::new();
+    let all = w.sources.iter().map(|s| Action::Gather { source: s.id });
+    let all = all.chain((0..w.catalogue.recipes.len()).map(|i| Action::Craft { recipe: RecipeId(i as u16) }));
+    let all = all.chain((0..w.catalogue.goods.len()).map(|i| Action::Consume { good: GoodId(i as u16) }));
+    let all = all.chain(w.settings.rest_options_minutes.iter().map(|m| Action::Rest { minutes: *m }));
+    out.extend(all.filter(|action| is_legal(w, a, action)));
+    out.push(Action::Wait { minutes: w.settings.wait_minutes });
+    out
+}
+
+pub fn is_legal(w: &World, a: AgentId, action: &Action) -> bool {
+    let agent = &w.agents[a.index()];
+    match *action {
+        Action::Gather { source } => match w.sources.get(source.0 as usize) {
+            Some(src) => src.owner.is_none_or(|o| o == a) && w.settings.carry_capacity - w.carried_weight(a) > NO_ROOM,
+            None => false,
+        },
+        Action::Craft { recipe } => match w.catalogue.recipes.get(recipe.index()) {
+            Some(def) => agent.known_recipes.contains(&recipe) && def.inputs.iter().all(|(g, q)| agent.holdings[g.index()] >= *q),
+            None => false,
+        },
+        Action::Consume { good } => match w.catalogue.goods.get(good.index()) {
+            Some(def) => !def.effects.is_empty() && agent.holdings[good.index()] > Qty::ZERO,
+            None => false,
+        },
+        Action::Rest { minutes } => w.settings.rest_options_minutes.contains(&minutes),
+        Action::Wait { minutes } => minutes == w.settings.wait_minutes,
+    }
+}
+
+pub fn duration(w: &World, action: &Action) -> Minutes {
+    let minutes = match *action {
+        Action::Gather { .. } => w.settings.gather_minutes,
+        Action::Craft { recipe } => w.catalogue.recipes[recipe.index()].minutes,
+        Action::Consume { .. } => w.settings.consume_minutes,
+        Action::Rest { minutes } | Action::Wait { minutes } => minutes,
+    };
+    Minutes(minutes as u64)
+}
+
+/// Called when the action begins. Removes recipe inputs and the consumed good.
+///
+/// # Panics
+/// If the action is not legal for the agent. Callers check with [`is_legal`] first.
+pub fn start(w: &mut World, a: AgentId, action: &Action) {
+    assert!(is_legal(w, a, action), "illegal action {action:?} for {a:?}");
+    match *action {
+        Action::Craft { recipe } => {
+            let inputs = w.catalogue.recipes[recipe.index()].inputs.clone();
+            for (good, qty) in inputs {
+                let held = &mut w.agents[a.index()].holdings[good.index()];
+                *held = held.saturating_sub(qty);
+                w.ledger.add_outflow(good, qty);
+            }
+        }
+        Action::Consume { good } => {
+            let agent = &mut w.agents[a.index()];
+            let amount = agent.holdings[good.index()].min(Qty::UNIT);
+            agent.holdings[good.index()] = agent.holdings[good.index()].saturating_sub(amount);
+            agent.consuming = amount;
+            w.ledger.add_outflow(good, amount);
+        }
+        Action::Gather { .. } | Action::Rest { .. } | Action::Wait { .. } => {}
+    }
+}
+
+/// The chance that a gather or craft fails, given the skill it uses.
+pub fn fail_chance(base: f64, min: f64, skill: f64) -> f64 {
+    (base * (1.0 - skill)).max(min)
+}
+
+/// Called at the action's end time `at`. Brings the agent's needs up to `at`, applies the
+/// result and raises skill. Draws exactly one random number for a gather or craft, none otherwise.
+pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut SimRng) -> Outcome {
+    let resting = matches!(action, Action::Rest { .. });
+    let World { agents, catalogue, settings, .. } = w;
+    agents[a.index()].needs.advance(catalogue, settings, at, resting);
+
+    match *action {
+        Action::Gather { source } => {
+            let skill = w.agents[a.index()].skills.gather;
+            let failed = rng.random::<f64>() < fail_chance(w.settings.fail_chance_base, w.settings.fail_chance_min, skill);
+            if failed {
+                return Outcome::Failed;
+            }
+            w.advance_source(source, at);
+            let good = w.sources[source.0 as usize].good;
+            let weight = w.catalogue.goods[good.index()].weight;
+            let free = (w.settings.carry_capacity - w.carried_weight(a)).max(0.0);
+            let by_skill = Qty::from_f64(w.settings.gather_base_yield * (1.0 + w.settings.skill_yield_bonus * skill));
+            let by_weight = if weight > 0.0 { Qty::from_f64(free / weight) } else { Qty(u64::MAX) };
+            let src = &mut w.sources[source.0 as usize];
+            let qty = by_skill.min(by_weight).min(src.stock);
+            src.stock = src.stock.saturating_sub(qty);
+            let agent = &mut w.agents[a.index()];
+            agent.holdings[good.index()] = agent.holdings[good.index()].saturating_add(qty);
+            agent.skills.gather = (agent.skills.gather + w.settings.skill_gain_per_use).min(1.0);
+            Outcome::Got { good, qty }
+        }
+        Action::Craft { recipe } => {
+            let skill = w.agents[a.index()].skills.recipes[recipe.index()];
+            let failed = rng.random::<f64>() < fail_chance(w.settings.fail_chance_base, w.settings.fail_chance_min, skill);
+            if failed {
+                // The inputs were removed and booked as lost when the craft began.
+                return Outcome::Failed;
+            }
+            let outputs = w.catalogue.recipes[recipe.index()].outputs.clone();
+            let mut first = Outcome::Done;
+            for (good, qty) in outputs {
+                let agent = &mut w.agents[a.index()];
+                agent.holdings[good.index()] = agent.holdings[good.index()].saturating_add(qty);
+                w.ledger.add_inflow(good, qty);
+                if first == Outcome::Done {
+                    first = Outcome::Got { good, qty };
+                }
+            }
+            let agent = &mut w.agents[a.index()];
+            let s = &mut agent.skills.recipes[recipe.index()];
+            *s = (*s + w.settings.skill_gain_per_use).min(1.0);
+            first
+        }
+        Action::Consume { good } => {
+            let agent = &mut w.agents[a.index()];
+            let units = agent.consuming.as_f64();
+            agent.consuming = Qty::ZERO;
+            for (need, fill) in &w.catalogue.goods[good.index()].effects {
+                agent.needs.add(*need, fill * units);
+            }
+            Outcome::Done
+        }
+        Action::Rest { .. } | Action::Wait { .. } => Outcome::Done,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::*;
+    use crate::units::*;
+
+    const A0: AgentId = AgentId(0);
+
+    #[test]
+    fn candidates_in_fixed_order_and_never_empty() {
+        let w = world(1);
+        assert_eq!(
+            candidates(&w, A0),
+            vec![
+                Action::Gather { source: SourceId(0) },
+                Action::Gather { source: SourceId(1) },
+                Action::Craft { recipe: COOK },
+                Action::Consume { good: WATER },
+                Action::Consume { good: PLANTS },
+                Action::Rest { minutes: 60 },
+                Action::Rest { minutes: 480 },
+                Action::Wait { minutes: 30 },
+            ]
+        );
+        let mut w = world(1);
+        w.agents[0].holdings.fill(Qty::ZERO);
+        w.sources.clear();
+        assert_eq!(candidates(&w, A0).len(), 3);
+    }
+
+    #[test]
+    fn owned_source_is_not_offered_to_others() {
+        let mut w = world(1);
+        w.sources[0].owner = Some(AgentId(5));
+        assert!(!is_legal(&w, A0, &Action::Gather { source: SourceId(0) }));
+        assert!(is_legal(&w, AgentId(5), &Action::Gather { source: SourceId(0) }));
+    }
+
+    #[test]
+    fn gather_moves_goods_from_source_to_agent() {
+        let (mut w, mut rng) = world_no_luck(1);
+        let a = Action::Gather { source: SourceId(0) };
+        start(&mut w, A0, &a);
+        let out = finish(&mut w, A0, &a, Minutes(30), &mut rng);
+        assert_eq!(out, Outcome::Got { good: WATER, qty: Qty::units(2) });
+        assert_eq!(w.agents[0].holdings[WATER.index()], Qty::units(4));
+        assert!(near(w.agents[0].skills.gather, 0.01));
+        assert_eq!(w.check_conservation(), Ok(()));
+    }
+
+    #[test]
+    fn gather_from_empty_source_takes_time_and_yields_zero() {
+        let (mut w, mut rng) = world_no_luck(1);
+        w.ledger.inflow[WATER.index()] = w.ledger.inflow[WATER.index()].saturating_sub(w.sources[0].stock);
+        w.sources[0].stock = Qty::ZERO;
+        w.sources[0].per_day = Qty::ZERO;
+        let a = Action::Gather { source: SourceId(0) };
+        assert_eq!(duration(&w, &a), Minutes(30));
+        start(&mut w, A0, &a);
+        assert_eq!(finish(&mut w, A0, &a, Minutes(30), &mut rng), Outcome::Got { good: WATER, qty: Qty::ZERO });
+        assert_eq!(w.check_conservation(), Ok(()));
+    }
+
+    #[test]
+    fn gather_is_limited_by_carry_weight() {
+        let (mut w, mut rng) = world_no_luck(1);
+        w.agents[0].holdings[PLANTS.index()] = Qty::from_f64(17.5);
+        w.ledger.inflow[PLANTS.index()] = w.ledger.inflow[PLANTS.index()].saturating_add(Qty::from_f64(15.5));
+        let a = Action::Gather { source: SourceId(0) };
+        start(&mut w, A0, &a);
+        assert_eq!(finish(&mut w, A0, &a, Minutes(30), &mut rng), Outcome::Got { good: WATER, qty: Qty(500) });
+    }
+
+    #[test]
+    fn craft_consumes_inputs_and_makes_output() {
+        let (mut w, mut rng) = world_no_luck(1);
+        let a = Action::Craft { recipe: COOK };
+        start(&mut w, A0, &a);
+        assert_eq!(w.agents[0].holdings[PLANTS.index()], Qty::units(1));
+        assert_eq!(w.agents[0].holdings[WATER.index()], Qty(1500));
+        assert_eq!(finish(&mut w, A0, &a, Minutes(30), &mut rng), Outcome::Got { good: MEAL, qty: Qty::units(1) });
+        assert_eq!(w.check_conservation(), Ok(()));
+    }
+
+    #[test]
+    fn failed_craft_loses_inputs_and_still_conserves() {
+        let (mut w, mut rng) = world_no_luck(1);
+        w.settings.fail_chance_base = 1.0;
+        w.settings.fail_chance_min = 1.0;
+        let a = Action::Craft { recipe: COOK };
+        start(&mut w, A0, &a);
+        assert_eq!(finish(&mut w, A0, &a, Minutes(30), &mut rng), Outcome::Failed);
+        assert_eq!(w.agents[0].holdings[MEAL.index()], Qty::ZERO);
+        assert!(near(w.agents[0].skills.recipes[COOK.index()], 0.0));
+        assert_eq!(w.check_conservation(), Ok(()));
+    }
+
+    #[test]
+    fn consume_fills_the_need_and_handles_a_partial_unit() {
+        let (mut w, mut rng) = world_no_luck(1);
+        w.agents[0].needs.fill[N_WATER] = 0.1;
+        let a = Action::Consume { good: WATER };
+        start(&mut w, A0, &a);
+        finish(&mut w, A0, &a, Minutes(5), &mut rng);
+        assert!(near(w.agents[0].needs.fill[N_WATER], 0.1 - 5.0 / 1440.0 + 0.25));
+        w.agents[0].holdings[WATER.index()] = Qty(400);
+        w.ledger.outflow[WATER.index()] = w.ledger.outflow[WATER.index()].saturating_add(Qty(600));
+        let before = w.agents[0].needs.fill[N_WATER];
+        start(&mut w, A0, &a);
+        finish(&mut w, A0, &a, Minutes(10), &mut rng);
+        assert!(near(w.agents[0].needs.fill[N_WATER], before - 5.0 / 1440.0 + 0.1));
+        assert_eq!(w.check_conservation(), Ok(()));
+    }
+
+    #[test]
+    #[should_panic]
+    fn starting_an_illegal_action_panics() {
+        let mut w = world(1);
+        w.agents[0].holdings.fill(Qty::ZERO);
+        start(&mut w, A0, &Action::Craft { recipe: COOK });
+    }
+}

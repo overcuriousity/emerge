@@ -32,6 +32,8 @@ pub struct Agent {
     pub needs: Needs,
     /// Indexed by `GoodId`.
     pub holdings: Vec<Qty>,
+    /// The amount taken for a consume in progress, awaiting its effect.
+    pub consuming: Qty,
     pub traits: Traits,
     pub skills: Skills,
     pub known_recipes: Vec<RecipeId>,
@@ -117,6 +119,7 @@ impl World {
                 id: AgentId(i),
                 needs: Needs::new(&catalogue, scenario.start_fill, Minutes(0)),
                 holdings,
+                consuming: Qty::ZERO,
                 traits,
                 skills: Skills { gather: 0.0, recipes: vec![0.0; catalogue.recipes.len()] },
                 known_recipes: scenario.known_recipes.clone(),

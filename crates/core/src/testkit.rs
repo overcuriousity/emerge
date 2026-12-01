@@ -40,3 +40,11 @@ pub fn rng(seed: u64) -> SimRng {
 pub fn world(seed: u64) -> World {
     World::new(settings(), catalogue(), &scenario(), &mut rng(seed))
 }
+
+/// A world in which gathering and crafting never fail by chance.
+pub fn world_no_luck(seed: u64) -> (World, SimRng) {
+    let mut w = world(seed);
+    w.settings.fail_chance_base = 0.0;
+    w.settings.fail_chance_min = 0.0;
+    (w, rng(seed))
+}
