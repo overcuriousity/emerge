@@ -352,3 +352,32 @@ fn a_first_step_of_another_kind_is_not_crowded_out() {
     }
     assert!(found >= 7, "{found} of 8 found melting and drinking");
 }
+
+/// The histories as they stand at the close of stage 3: any change to them is a change in what
+/// agents do, and is to be made knowingly. Three days of the shipped station on three seeds (the
+/// plan asked for sixty; a day costs about half a minute), and thirty days of the social fixture.
+#[test]
+fn the_station_history_is_pinned() {
+    let pinned: [(u64, u64, u64); 3] = [(1, 0xd159_d10f_46cf_a63b, 18_790), (2, 0x2375_cd3f_10b8_1efc, 19_940), (3, 0x68e4_ba8c_4a43_f093, 18_109)];
+    let got: Vec<(u64, u64, u64)> = std::thread::scope(|scope| {
+        let runs: Vec<_> = pinned
+            .iter()
+            .map(|(seed, ..)| {
+                scope.spawn(move || {
+                    let (_, sum) = run(*seed, BrainKind::Readable, 3);
+                    (*seed, sum.hash, sum.events)
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    assert_eq!(got, pinned, "{}", got.iter().map(|(s, h, e)| format!("({s}, {h:#x}, {e})")).collect::<Vec<_>>().join(", "));
+}
+
+#[test]
+fn the_social_history_is_pinned() {
+    let mut sim = build_social(1, BrainKind::Readable);
+    let mut sum = Summary::default();
+    sim.run_until(Minutes(30 * DAY), &mut sum);
+    assert_eq!((sum.hash, sum.events), (0xa017_db73_ad09_c865, 1_839), "({:#x}, {})", sum.hash, sum.events);
+}

@@ -513,6 +513,7 @@ fn sweep(args: &SweepArgs) -> Result<(), String> {
 
     let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get())).clamp(1, runs.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let finished = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<std::sync::Mutex<Option<serde_json::Value>>> = runs.iter().map(|_| std::sync::Mutex::new(None)).collect();
     std::thread::scope(|scope| {
         for _ in 0..jobs {
@@ -521,6 +522,12 @@ fn sweep(args: &SweepArgs) -> Result<(), String> {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let Some(run) = runs.get(i) else { break };
                     let line = sweep_one(run, args, &base, &limits);
+                    // A sign of life for runs that take hours: to the error stream, so that the
+                    // lines of results stay as they are.
+                    let done = finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    let what = if run.changed.is_empty() { String::new() } else { format!(" {}", run.changed.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")) };
+                    let how = if line["error"].is_null() { format!("{} s", line["seconds"]) } else { "failed".to_string() };
+                    eprintln!("run {done} of {}: seed {}{what}, {how}", runs.len(), run.seed);
                     *results[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
                 }
             });
