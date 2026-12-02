@@ -288,11 +288,12 @@ fn a_known_way_is_taken_for_what_it_is_expected_to_bring_now() {
         obs.own.fill(Qty::ZERO);
         obs.carry_free = s.carry_capacity;
         obs.needs[cat.need("water").unwrap().index()] = 0.02;
-        // No water anywhere it knows of; the probe is back with ice.
+        // Nothing to be taken anywhere it knows of (a quick gain, such as food from a shelf, is
+        // rightly taken first); the probe is back with ice.
         for view in obs.objects.iter_mut() {
             let view = std::sync::Arc::make_mut(view);
-            view.stored[water.index()] = Qty::ZERO;
-            view.outputs[water.index()] = Qty::ZERO;
+            view.stored.fill(Qty::ZERO);
+            view.outputs.fill(Qty::ZERO);
             if view.id == probe {
                 view.outputs[ice.index()] = Qty::units(40);
             }
@@ -307,4 +308,47 @@ fn a_known_way_is_taken_for_what_it_is_expected_to_bring_now() {
         }
     }
     assert!(taken >= 6, "{taken} of 8 dry agents who look one step ahead set out on the way to water they were given");
+}
+
+/// Traced on day 28 of the station: an agent with nothing left to drink held five units of ice
+/// and rated melting one and drinking it sixty times above anything else, and its search never
+/// found that. Melting gains next to nothing by itself, and the few places the search keeps
+/// after the first step were all taken by ways of resting, one for every bed and seat.
+#[test]
+fn a_first_step_of_another_kind_is_not_crowded_out() {
+    let sim = build_shipped_station(1, BrainKind::Readable);
+    let w = &sim.world;
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let (water, ice, waste) = (good(cat, "water"), good(cat, "ice"), good(cat, "waste"));
+    let melt = Action::Craft { recipe: cat.recipe("melt").unwrap() };
+    let mut found = 0;
+    for agent in 12..20u32 {
+        let mut obs = observe(w, AgentId(agent));
+        obs.traits.iq = 89.0;
+        obs.holdings.fill(Qty::ZERO);
+        obs.holdings[ice.index()] = Qty::from_f64(5.2);
+        obs.holdings[waste.index()] = Qty::from_f64(14.8);
+        obs.own = obs.holdings.clone();
+        obs.carry_free = 0.0;
+        obs.needs[cat.need("water").unwrap().index()] = 0.0;
+        obs.needs[cat.need("food").unwrap().index()] = 0.0;
+        obs.needs[cat.need("rest").unwrap().index()] = 1.0;
+        obs.stress = 0.46;
+        obs.health = 0.66;
+        // No water or food to be taken anywhere it knows of.
+        for view in obs.objects.iter_mut() {
+            let view = std::sync::Arc::make_mut(view);
+            view.stored.fill(Qty::ZERO);
+            view.outputs.fill(Qty::ZERO);
+        }
+        let c = options(&obs, cat, s);
+        let best = &colony_core::brain::readable::search(&obs, &c, cat, s, &mut <SimRng as rand::SeedableRng>::seed_from_u64(agent as u64))[0];
+        // Melting first, whatever comes after: the water is then drunk at the next look, if not in this plan.
+        if best.actions.first() == Some(&melt) && (best.actions.len() == 1 || best.actions[1] == (Action::Consume { good: water })) {
+            found += 1;
+        } else {
+            println!("agent {agent}: {:?} at {}", best.actions, best.rate);
+        }
+    }
+    assert!(found >= 7, "{found} of 8 found melting and drinking");
 }

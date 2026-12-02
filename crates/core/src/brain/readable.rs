@@ -246,7 +246,44 @@ pub fn search_with(obs: &Observation, candidates: &[Action], cat: &Catalogue, s:
     let mut frontier = extend(&[], obs, 0.0, candidates, rng);
     for level in 0..depth {
         frontier.sort_by(best_first);
-        frontier.truncate(width);
+        // Which to follow further: the best by rate, but at most two whose last step is of one
+        // kind, as long as others are left. A step that gains little by itself but opens the way
+        // (melting ice, to drink) is then not crowded out by many ways of doing one thing
+        // (resting, one for every bed and seat).
+        if frontier.len() > width {
+            const OF_A_KIND: usize = 2;
+            let mut kinds: Vec<(Option<crate::action::ActionKind>, usize)> = Vec::new();
+            let mut keep: Vec<usize> = Vec::with_capacity(width);
+            let mut passed: Vec<usize> = Vec::new();
+            for (i, node) in frontier.iter().enumerate() {
+                if keep.len() == width {
+                    break;
+                }
+                let kind = node.actions.last().map(|a| a.kind());
+                let at = match kinds.iter().position(|(k, _)| *k == kind) {
+                    Some(at) => at,
+                    None => {
+                        kinds.push((kind, 0));
+                        kinds.len() - 1
+                    }
+                };
+                if kinds[at].1 < OF_A_KIND {
+                    kinds[at].1 += 1;
+                    keep.push(i);
+                } else {
+                    passed.push(i);
+                }
+            }
+            keep.extend(passed.into_iter().take(width - keep.len()));
+            keep.sort_unstable();
+            let mut picked = Vec::with_capacity(width);
+            for (i, node) in std::mem::take(&mut frontier).into_iter().enumerate() {
+                if keep.binary_search(&i).is_ok() {
+                    picked.push(node);
+                }
+            }
+            frontier = picked;
+        }
         let mut next = Vec::new();
         if level + 1 < depth {
             for node in &frontier {

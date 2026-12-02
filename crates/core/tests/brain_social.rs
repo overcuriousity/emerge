@@ -804,7 +804,7 @@ fn a_deal_that_paid_is_remembered_by_its_shape() {
 #[test]
 fn two_readable_brains_strike_a_deal_in_the_world() {
     let mut struck = 0;
-    for seed in 1..=5 {
+    for seed in 1..=20 {
         let mut sim = build_social_with(seed, BrainKind::Readable, |cat, sc, _| {
             // Nothing to be had but what the two carry: no tap, an empty shelf, no endowment.
             let tap = cat.object("tap").unwrap();
@@ -832,7 +832,9 @@ fn two_readable_brains_strike_a_deal_in_the_world() {
             struck += 1;
         }
     }
-    assert!(struck >= 3, "{struck} of 5 runs had an agreement followed by two terms kept");
+    // Twenty seeds: with five the count swung between two and three on changes that left the
+    // rate where it was (12 and 13 of 20 before and after one of them).
+    assert!(struck >= 9, "{struck} of 20 runs had an agreement followed by two terms kept");
 }
 
 /// The owner's ruling (Dec 2): an agent can set something down when there is something more
