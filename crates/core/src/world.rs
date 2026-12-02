@@ -46,6 +46,10 @@ pub struct Agent {
     pub pos: Pos,
     #[serde(default)]
     pub room: Option<RoomId>,
+    /// The owners of goods not its own that the action under way brought into its hands or used
+    /// up. Filled as the action starts and finishes; the run loop reports and clears it.
+    #[serde(default)]
+    pub used_of: Vec<AgentId>,
 }
 
 /// A stand-in for a producing machine: it refills by itself up to a cap.
@@ -82,12 +86,35 @@ impl Ledger {
 }
 
 #[derive(thiserror::Error, Debug, PartialEq)]
-#[error("good {good:?}: inflow {inflow:?} - outflow {outflow:?} != held {held:?}")]
+#[error("good {good:?}: inflow {inflow:?} - outflow {outflow:?} != held {held:?}{}", match place { Some(p) => format!(" (the lots at {p:?} do not add up to what is there)"), None => String::new() })]
 pub struct ConservationError {
     pub good: GoodId,
     pub inflow: Qty,
     pub outflow: Qty,
     pub held: Qty,
+    /// Set when what is at a place disagrees with the lots that say whose it is: `held` is what is
+    /// there, `inflow` what the lots add up to.
+    pub place: Option<Place>,
+}
+
+/// Where a quantity of a good can be.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub enum Place {
+    Hands(AgentId),
+    Inputs(ObjectId),
+    Outputs(ObjectId),
+    Stored(ObjectId),
+    Floor(RoomId),
+    Air,
+}
+
+/// Part of what is at a place: so much of a good, and whose it is.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub struct Lot {
+    pub place: Place,
+    pub good: GoodId,
+    pub owner: Option<AgentId>,
+    pub qty: Qty,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -117,6 +144,10 @@ pub struct World {
     /// Per need, thousandth-minutes of breathing not yet booked, so rounding never loses anything.
     #[serde(default)]
     pub breath_remainder: Vec<u64>,
+    /// Whose each part of every quantity is: sorted by place, good and owner, none empty. The
+    /// quantity vectors above stay the totals; these add up to them.
+    #[serde(default)]
+    pub lots: Vec<Lot>,
 }
 
 impl World {
@@ -161,6 +192,7 @@ impl World {
                 died_of: None,
                 pos: if scenario.agent_start.is_empty() { Pos::default() } else { scenario.agent_start[i as usize % scenario.agent_start.len()] },
                 room: None,
+                used_of: Vec::new(),
             });
             let agent = agents.last_mut().expect("just pushed");
             agent.room = station.room_at(agent.pos);
@@ -219,7 +251,10 @@ impl World {
         }
 
         let breath_remainder = vec![0; catalogue.needs.len()];
-        let mut w = World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, last_tick: Minutes(0), breath_remainder };
+        let mut w = World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, last_tick: Minutes(0), breath_remainder, lots: Vec::new() };
+        // Whose everything is at the start: what one holds is one's own, what an object holds is
+        // its owner's, the air is nobody's.
+        w.adopt_totals();
         w.refresh_ambient();
         w
     }
@@ -246,16 +281,310 @@ impl World {
 
     /// What a death leaves: the agent's goods drop onto the floor of its room, and the body's goods
     /// (the catalogue's `body`) are added there. An agent in no room keeps what it held.
+    ///
+    /// The dead own nothing: whatever was the agent's, anywhere, is nobody's from now on, and so
+    /// are its objects and rooms (spec section 11).
     pub fn bury(&mut self, a: AgentId) {
-        let Some(room) = self.agents[a.index()].room else { return };
-        let holdings = std::mem::replace(&mut self.agents[a.index()].holdings, vec![Qty::ZERO; self.catalogue.goods.len()]);
-        let floor = &mut self.floor[room.index()];
-        for (f, q) in floor.iter_mut().zip(holdings) {
-            *f = f.saturating_add(q);
+        if let Some(room) = self.agents[a.index()].room {
+            for g in 0..self.catalogue.goods.len() {
+                let good = GoodId(g as u16);
+                let held = self.agents[a.index()].holdings[g];
+                if held > Qty::ZERO {
+                    self.shift(Place::Hands(a), Place::Floor(room), good, held, Some(a), None);
+                }
+            }
+            for (good, qty) in self.catalogue.body.clone() {
+                self.create(Place::Floor(room), good, qty, None);
+            }
         }
-        for (good, qty) in &self.catalogue.body {
-            floor[good.index()] = floor[good.index()].saturating_add(*qty);
-            self.ledger.add_inflow(*good, *qty);
+        self.disown(a);
+    }
+
+    /// Everything that was the agent's becomes nobody's.
+    fn disown(&mut self, a: AgentId) {
+        let mine: Vec<Lot> = self.lots.iter().filter(|l| l.owner == Some(a)).copied().collect();
+        self.lots.retain(|l| l.owner != Some(a));
+        for lot in mine {
+            self.add_lot(lot.place, lot.good, None, lot.qty);
+        }
+        for o in self.objects.iter_mut().filter(|o| o.owner == Some(a)) {
+            o.owner = None;
+        }
+        for r in self.station.rooms.iter_mut().filter(|r| r.owner == Some(a)) {
+            r.owner = None;
+        }
+    }
+
+    // ------------------------------------------------------------ lots
+
+    /// What is at a place, of one good. Zero for a place that does not exist.
+    pub fn total(&self, place: Place, good: GoodId) -> Qty {
+        let g = good.index();
+        let slot = match place {
+            Place::Hands(a) => self.agents.get(a.index()).and_then(|x| x.holdings.get(g)),
+            Place::Inputs(o) => self.objects.get(o.index()).and_then(|x| x.inputs.get(g)),
+            Place::Outputs(o) => self.objects.get(o.index()).and_then(|x| x.outputs.get(g)),
+            Place::Stored(o) => self.objects.get(o.index()).and_then(|x| x.stored.get(g)),
+            Place::Floor(r) => self.floor.get(r.index()).and_then(|x| x.get(g)),
+            Place::Air => self.air.get(g),
+        };
+        slot.copied().unwrap_or_default()
+    }
+
+    fn total_mut(&mut self, place: Place, good: GoodId) -> Option<&mut Qty> {
+        let g = good.index();
+        match place {
+            Place::Hands(a) => self.agents.get_mut(a.index()).and_then(|x| x.holdings.get_mut(g)),
+            Place::Inputs(o) => self.objects.get_mut(o.index()).and_then(|x| x.inputs.get_mut(g)),
+            Place::Outputs(o) => self.objects.get_mut(o.index()).and_then(|x| x.outputs.get_mut(g)),
+            Place::Stored(o) => self.objects.get_mut(o.index()).and_then(|x| x.stored.get_mut(g)),
+            Place::Floor(r) => self.floor.get_mut(r.index()).and_then(|x| x.get_mut(g)),
+            Place::Air => self.air.get_mut(g),
+        }
+    }
+
+    /// The lots at a place of one good, as a range of `lots`.
+    fn lots_at(&self, place: Place, good: GoodId) -> std::ops::Range<usize> {
+        let from = self.lots.partition_point(|l| (l.place, l.good) < (place, good));
+        let to = from + self.lots[from..].partition_point(|l| (l.place, l.good) == (place, good));
+        from..to
+    }
+
+    /// How much of the good at the place is this owner's.
+    pub fn owned(&self, place: Place, good: GoodId, owner: Option<AgentId>) -> Qty {
+        match self.lots.binary_search_by(|l| (l.place, l.good, l.owner).cmp(&(place, good, owner))) {
+            Ok(i) => self.lots[i].qty,
+            Err(_) => Qty::ZERO,
+        }
+    }
+
+    /// Everything of every good the agent owns, anywhere, in units.
+    pub fn owned_units(&self, a: AgentId) -> f64 {
+        self.lots.iter().filter(|l| l.owner == Some(a)).map(|l| l.qty.as_f64()).sum()
+    }
+
+    fn add_lot(&mut self, place: Place, good: GoodId, owner: Option<AgentId>, qty: Qty) {
+        if qty == Qty::ZERO {
+            return;
+        }
+        match self.lots.binary_search_by(|l| (l.place, l.good, l.owner).cmp(&(place, good, owner))) {
+            Ok(i) => self.lots[i].qty = self.lots[i].qty.saturating_add(qty),
+            Err(i) => self.lots.insert(i, Lot { place, good, owner, qty }),
+        }
+    }
+
+    /// Takes up to `qty` out of the lots at a place: those of `first`, then nobody's, then the
+    /// others' by owner ID. What the lots lack of `qty` counts as nobody's. Totals are not touched.
+    fn take_lots(&mut self, place: Place, good: GoodId, qty: Qty, first: Option<AgentId>) -> Vec<(Option<AgentId>, Qty)> {
+        let range = self.lots_at(place, good);
+        let mut order: Vec<usize> = range.clone().collect();
+        // Within the range nobody's lot comes first, then owners by ID; `first` is moved to the front.
+        if let Some(at) = first.and_then(|f| order.iter().position(|i| self.lots[*i].owner == Some(f))) {
+            let own = order.remove(at);
+            order.insert(0, own);
+        }
+        let mut left = qty;
+        let mut out: Vec<(Option<AgentId>, Qty)> = Vec::new();
+        for i in order {
+            if left == Qty::ZERO {
+                break;
+            }
+            let part = self.lots[i].qty.min(left);
+            self.lots[i].qty = self.lots[i].qty.saturating_sub(part);
+            left = left.saturating_sub(part);
+            out.push((self.lots[i].owner, part));
+        }
+        if left > Qty::ZERO {
+            match out.iter_mut().find(|(owner, _)| owner.is_none()) {
+                Some((_, q)) => *q = q.saturating_add(left),
+                None => out.push((None, left)),
+            }
+        }
+        self.drop_empty(range);
+        out
+    }
+
+    /// Takes `part` out of the lots at a place in proportion to their size, as decay does. What
+    /// rounding leaves over is taken from the lots in order. Totals are not touched.
+    fn take_share(&mut self, place: Place, good: GoodId, part: Qty) -> Vec<(Option<AgentId>, Qty)> {
+        let range = self.lots_at(place, good);
+        let there: u128 = self.lots[range.clone()].iter().map(|l| l.qty.0 as u128).sum();
+        let mut out = Vec::new();
+        if there == 0 {
+            return vec![(None, part)];
+        }
+        let part = part.0.min(there.min(u64::MAX as u128) as u64);
+        let mut taken = 0u64;
+        for i in range.clone() {
+            let share = (self.lots[i].qty.0 as u128 * part as u128 / there) as u64;
+            self.lots[i].qty = Qty(self.lots[i].qty.0 - share);
+            taken += share;
+            out.push((self.lots[i].owner, Qty(share)));
+        }
+        for (k, i) in range.clone().enumerate() {
+            let extra = (part - taken).min(self.lots[i].qty.0);
+            self.lots[i].qty = Qty(self.lots[i].qty.0 - extra);
+            taken += extra;
+            out[k].1 = Qty(out[k].1.0 + extra);
+        }
+        out.retain(|(_, q)| *q > Qty::ZERO);
+        self.drop_empty(range);
+        out
+    }
+
+    fn drop_empty(&mut self, range: std::ops::Range<usize>) {
+        if self.lots[range.clone()].iter().any(|l| l.qty == Qty::ZERO) {
+            let mut i = range.start;
+            let mut end = range.end;
+            while i < end {
+                if self.lots[i].qty == Qty::ZERO {
+                    self.lots.remove(i);
+                    end -= 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    /// Goods arrive at a place from outside the ledger's view (a source of the stage 1 harness,
+    /// whose stock was booked when it was produced). The total and the lots change, the ledger does not.
+    pub(crate) fn receive(&mut self, place: Place, good: GoodId, qty: Qty, owner: Option<AgentId>) {
+        if let Some(slot) = self.total_mut(place, good) {
+            *slot = slot.saturating_add(qty);
+            self.add_lot(place, good, owner, qty);
+        }
+    }
+
+    /// Goods enter the world at a place, owned by `owner`. Books inflow.
+    pub fn create(&mut self, place: Place, good: GoodId, qty: Qty, owner: Option<AgentId>) {
+        if self.total_mut(place, good).is_some() {
+            self.receive(place, good, qty, owner);
+            self.ledger.add_inflow(good, qty);
+        }
+    }
+
+    /// Goods leave the world from a place: the lots of `first` go first, then nobody's, then the
+    /// others'. Books outflow. Returns what left, per owner; never more than was there.
+    pub fn destroy(&mut self, place: Place, good: GoodId, qty: Qty, first: Option<AgentId>) -> Vec<(Option<AgentId>, Qty)> {
+        let Some(slot) = self.total_mut(place, good) else { return Vec::new() };
+        let gone = qty.min(*slot);
+        *slot = slot.saturating_sub(gone);
+        self.ledger.add_outflow(good, gone);
+        if gone == Qty::ZERO { Vec::new() } else { self.take_lots(place, good, gone, first) }
+    }
+
+    /// Moves goods between places. Lots owned by `first` go first, then nobody's, then others' by
+    /// owner ID. With `to_owner`, the moved lots that were `first`'s or nobody's become that
+    /// owner's; the others stay whose they were. Returns what moved, per owner it was taken from.
+    pub fn shift(&mut self, from: Place, to: Place, good: GoodId, qty: Qty, first: Option<AgentId>, to_owner: Option<AgentId>) -> Vec<(Option<AgentId>, Qty)> {
+        if self.total_mut(to, good).is_none() {
+            return Vec::new();
+        }
+        let Some(slot) = self.total_mut(from, good) else { return Vec::new() };
+        let moved = qty.min(*slot);
+        if moved == Qty::ZERO {
+            return Vec::new();
+        }
+        *slot = slot.saturating_sub(moved);
+        if let Some(slot) = self.total_mut(to, good) {
+            *slot = slot.saturating_add(moved);
+        }
+        let parts = self.take_lots(from, good, moved, first);
+        for (owner, part) in &parts {
+            let becomes = if to_owner.is_some() && (*owner == first || owner.is_none()) { to_owner } else { *owner };
+            self.add_lot(to, good, becomes, *part);
+        }
+        parts
+    }
+
+    /// Part of a good at a place turns into another good there, as spoiling does; each part stays
+    /// its owner's. Books the one as outflow and the other as inflow.
+    pub(crate) fn turn(&mut self, place: Place, good: GoodId, into: GoodId, part: Qty) {
+        let Some(slot) = self.total_mut(place, good) else { return };
+        let part = part.min(*slot);
+        if part == Qty::ZERO {
+            return;
+        }
+        *slot = slot.saturating_sub(part);
+        if let Some(slot) = self.total_mut(place, into) {
+            *slot = slot.saturating_add(part);
+        }
+        for (owner, q) in self.take_share(place, good, part) {
+            self.add_lot(place, into, owner, q);
+        }
+        self.ledger.add_outflow(good, part);
+        self.ledger.add_inflow(into, part);
+    }
+
+    /// Part of a good at a place is lost, every owner's share alike, as a leak does. Books outflow.
+    pub(crate) fn lose(&mut self, place: Place, good: GoodId, part: Qty) {
+        let Some(slot) = self.total_mut(place, good) else { return };
+        let part = part.min(*slot);
+        if part == Qty::ZERO {
+            return;
+        }
+        *slot = slot.saturating_sub(part);
+        self.take_share(place, good, part);
+        self.ledger.add_outflow(good, part);
+    }
+
+    /// Notes whose goods, other than its own, the agent's action brought into its hands or used up.
+    pub(crate) fn note_used(&mut self, a: AgentId, moved: &[(Option<AgentId>, Qty)]) {
+        for owner in self.others_goods(a, moved) {
+            let noted = &mut self.agents[a.index()].used_of;
+            if let Err(at) = noted.binary_search(&owner) {
+                noted.insert(at, owner);
+            }
+        }
+    }
+
+    /// The owners, other than the agent, of goods that moved or were used up: by ID, each once.
+    pub fn others_goods(&self, a: AgentId, moved: &[(Option<AgentId>, Qty)]) -> Vec<AgentId> {
+        let mut owners: Vec<AgentId> = moved.iter().filter(|(_, q)| *q > Qty::ZERO).filter_map(|(o, _)| *o).filter(|o| *o != a).collect();
+        owners.sort();
+        owners.dedup();
+        owners
+    }
+
+    /// Every place there is, in the order lots are sorted by.
+    fn places(&self) -> Vec<Place> {
+        let mut out: Vec<Place> = self.agents.iter().map(|a| Place::Hands(a.id)).collect();
+        out.extend(self.objects.iter().map(|o| Place::Inputs(o.id)));
+        out.extend(self.objects.iter().map(|o| Place::Outputs(o.id)));
+        out.extend(self.objects.iter().map(|o| Place::Stored(o.id)));
+        out.extend((0..self.floor.len()).map(|r| Place::Floor(RoomId(r as u16))));
+        out.push(Place::Air);
+        out
+    }
+
+    /// Whose goods are at a place when nothing else says so: one's own in one's hands (nobody's
+    /// in a dead agent's), the object's owner's in an object, the room's owner's on a floor,
+    /// nobody's in the air.
+    fn default_owner(&self, place: Place) -> Option<AgentId> {
+        match place {
+            Place::Hands(a) => self.agents.get(a.index()).filter(|x| x.alive).map(|x| x.id),
+            Place::Inputs(o) | Place::Outputs(o) | Place::Stored(o) => self.objects.get(o.index()).and_then(|x| x.owner),
+            Place::Floor(r) => self.station.rooms.get(r.index()).and_then(|x| x.owner),
+            Place::Air => None,
+        }
+    }
+
+    /// Makes the lots agree with the totals as they stand: what the lots lack goes to the place's
+    /// default owner, what they have too much is taken from them. For a new world, and for states
+    /// edited by hand (tests, old saves).
+    pub fn adopt_totals(&mut self) {
+        for place in self.places() {
+            for g in 0..self.catalogue.goods.len() {
+                let good = GoodId(g as u16);
+                let total = self.total(place, good);
+                let in_lots = self.lots[self.lots_at(place, good)].iter().fold(Qty::ZERO, |sum, l| sum.saturating_add(l.qty));
+                if in_lots < total {
+                    self.add_lot(place, good, self.default_owner(place), total.saturating_sub(in_lots));
+                } else if in_lots > total {
+                    self.take_lots(place, good, in_lots.saturating_sub(total), None);
+                }
+            }
         }
     }
 
@@ -393,6 +722,25 @@ impl World {
     /// Every good that ever entered and has not left must be held by someone, sit in a source or an
     /// object, lie on a floor or be in the air.
     pub fn check_conservation(&self) -> Result<(), ConservationError> {
+        // The lots at every place add up to what is there, and no lot is elsewhere.
+        let mut at = 0;
+        for place in self.places() {
+            for g in 0..self.catalogue.goods.len() {
+                let good = GoodId(g as u16);
+                let mut in_lots = Qty::ZERO;
+                while at < self.lots.len() && (self.lots[at].place, self.lots[at].good) == (place, good) {
+                    in_lots = in_lots.saturating_add(self.lots[at].qty);
+                    at += 1;
+                }
+                let held = self.total(place, good);
+                if in_lots != held {
+                    return Err(ConservationError { good, inflow: in_lots, outflow: Qty::ZERO, held, place: Some(place) });
+                }
+            }
+        }
+        if let Some(stray) = self.lots.get(at) {
+            return Err(ConservationError { good: stray.good, inflow: stray.qty, outflow: Qty::ZERO, held: Qty::ZERO, place: Some(stray.place) });
+        }
         for g in 0..self.catalogue.goods.len() {
             let held_by_agents = self.agents.iter().fold(Qty::ZERO, |sum, a| sum.saturating_add(a.holdings[g]));
             let held = self.sources.iter().filter(|s| s.good.index() == g).fold(held_by_agents, |sum, s| sum.saturating_add(s.stock));
@@ -401,7 +749,7 @@ impl World {
             let held = held.saturating_add(self.air.get(g).copied().unwrap_or_default());
             let (inflow, outflow) = (self.ledger.inflow[g], self.ledger.outflow[g]);
             if inflow.0.checked_sub(outflow.0) != Some(held.0) {
-                return Err(ConservationError { good: GoodId(g as u16), inflow, outflow, held });
+                return Err(ConservationError { good: GoodId(g as u16), inflow, outflow, held, place: None });
             }
         }
         Ok(())
@@ -487,6 +835,7 @@ mod tests {
         let mut w = world(1);
         w.sources[0].stock = Qty::ZERO;
         w.ledger.inflow[WATER.index()] = Qty::units(40);
+        w.adopt_totals();
         w.advance_source(SourceId(0), Minutes(360));
         assert_eq!(w.sources[0].stock, Qty::units(30));
         w.advance_source(SourceId(0), Minutes(10 * 1440));

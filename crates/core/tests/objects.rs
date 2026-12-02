@@ -45,6 +45,7 @@ fn goods_in_objects_floor_and_air_count_for_conservation() {
         put(&mut w);
         assert_eq!(w.check_conservation().unwrap_err().good, water);
         w.ledger.add_inflow(water, three);
+        w.adopt_totals();
         assert_eq!(w.check_conservation(), Ok(()));
     }
     assert_eq!(world().floor(RoomId(2)).len(), world().catalogue.goods.len());
@@ -193,6 +194,7 @@ fn put_into_a_hopper_and_into_storage() {
     assert_eq!(w.agents[0].holdings[water.index()], Qty::ZERO);
     w.agents[0].holdings[meal.index()] = Qty::units(1);
     w.ledger.add_inflow(meal, Qty::units(1));
+    w.adopt_totals();
     assert!(!is_legal(&w, AgentId(0), &Action::Put { good: meal, into: Some(hydro) }));
     stand_at(&mut w, 0, shelf);
     act(&mut w, 0, Action::Put { good: plants, into: Some(shelf) });
@@ -207,6 +209,7 @@ fn put_respects_caps() {
     w.catalogue.objects[w.objects[hydro.index()].kind.index()].input_cap = Qty::units(1);
     w.objects[hydro.index()].inputs[water.index()] = Qty(800);
     w.ledger.add_inflow(water, Qty(800));
+    w.adopt_totals();
     stand_at(&mut w, 0, hydro);
     act(&mut w, 0, Action::Put { good: water, into: Some(hydro) });
     assert_eq!(w.objects[hydro.index()].inputs[water.index()], Qty::units(1));

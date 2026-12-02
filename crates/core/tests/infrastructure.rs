@@ -178,6 +178,7 @@ fn wear_stops_a_machine_and_repair_restores_it() {
     let parts = good(&w.catalogue, "parts");
     w.agents[0].holdings[parts.index()] = Qty::units(1);
     w.ledger.add_inflow(parts, Qty::units(1));
+    w.adopt_totals();
     w.agents[0].pos = w.objects[hydro.index()].pos;
     w.agents[0].room = w.objects[hydro.index()].room;
     let fix = Action::Repair { object: hydro };
@@ -366,6 +367,7 @@ fn food_spoils_into_waste() {
     w.objects[shelf.index()].stored[plants.index()] = ten;
     w.floor[2][plants.index()] = ten;
     w.ledger.add_inflow(plants, Qty::units(8 + 5 + 10));
+    w.adopt_totals();
     tick(&mut w, Minutes(DAY), &mut rng());
     for slots in [&w.agents[0].holdings, &w.objects[shelf.index()].stored, &w.floor[2]] {
         assert_eq!((slots[plants.index()], slots[waste.index()]), (Qty::units(9), Qty::units(1)));
@@ -393,6 +395,7 @@ fn waste_on_the_floor_harms_those_in_the_room_only() {
     let waste = good(&w.catalogue, "waste");
     w.floor[0][waste.index()] = Qty::units(10);
     w.ledger.add_inflow(waste, Qty::units(10));
+    w.adopt_totals();
     w.agents[3].pos = at(5, 5);
     w.agents[3].room = Some(RoomId(2));
     let comfort = need(&w, "comfort");
@@ -490,6 +493,7 @@ fn a_recipe_tied_to_a_machine_needs_that_machine() {
         let ore = good(&w.catalogue, "ore");
         w.agents[0].holdings[ore.index()] = Qty::units(2);
         w.ledger.add_inflow(ore, Qty::units(2));
+        w.adopt_totals();
         w
     };
     let craft = Action::Craft { recipe: make(false).catalogue.recipe("make_parts").unwrap() };
@@ -555,6 +559,7 @@ fn leaking(per_day: f64) -> World {
     w.objects[tap.index()].outputs[hydrogen.index()] = ten;
     w.floor[2][hydrogen.index()] = ten;
     w.ledger.add_inflow(hydrogen, Qty::units(30));
+    w.adopt_totals();
     w
 }
 

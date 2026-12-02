@@ -60,6 +60,12 @@ pub struct ObjectView {
     pub room: Option<RoomId>,
     #[serde(default = "yes")]
     pub powered: bool,
+    /// Of all it holds (hopper, buffer and storage together), per good: what is the observer's own.
+    #[serde(default)]
+    pub own: Vec<Qty>,
+    /// Whether it is the observer's: what it makes is then the observer's too.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 fn yes() -> bool {
@@ -104,6 +110,11 @@ pub struct Observation {
     pub room_owner: Option<AgentId>,
     #[serde(default = "yes")]
     pub room_powered: bool,
+    /// Of what it holds, and of what lies on the floor of its room, per good: what is its own.
+    #[serde(default)]
+    pub own: Vec<Qty>,
+    #[serde(default)]
+    pub floor_own: Vec<Qty>,
 }
 
 pub fn observe(w: &World, a: AgentId) -> Observation {
@@ -123,6 +134,29 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         if def.kind == NeedKind::Reserve {
             needs[i] = crate::world::reserve_fill_net(&agent.holdings, &agent.needs.fill, crate::units::NeedId(i as u16), &w.catalogue, &w.settings);
         }
+    }
+    // What is the agent's own, per place, from one pass over the lots.
+    let goods = w.catalogue.goods.len();
+    let mut own = vec![Qty::ZERO; goods];
+    let mut floor_own = vec![Qty::ZERO; goods];
+    let mut own_in: Vec<(ObjectId, Vec<Qty>)> = Vec::new();
+    for lot in w.lots.iter().filter(|l| l.owner == Some(a)) {
+        let slot = match lot.place {
+            crate::world::Place::Hands(holder) if holder == a => &mut own[lot.good.index()],
+            crate::world::Place::Floor(room) if Some(room) == agent.room => &mut floor_own[lot.good.index()],
+            crate::world::Place::Inputs(o) | crate::world::Place::Outputs(o) | crate::world::Place::Stored(o) => {
+                let at = match own_in.binary_search_by_key(&o, |(id, _)| *id) {
+                    Ok(at) => at,
+                    Err(at) => {
+                        own_in.insert(at, (o, vec![Qty::ZERO; goods]));
+                        at
+                    }
+                };
+                &mut own_in[at].1[lot.good.index()]
+            }
+            _ => continue,
+        };
+        *slot = slot.saturating_add(lot.qty);
     }
     let objects = w
         .visible_objects_with_distance(a)
@@ -146,6 +180,11 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
                 owner: o.owner,
                 room: o.room,
                 powered: o.room.is_none_or(|r| w.station.rooms[r.index()].powered),
+                mine: o.owner == Some(a),
+                own: match own_in.binary_search_by_key(&id, |(o, _)| *o) {
+                    Ok(at) => own_in[at].1.clone(),
+                    Err(_) => vec![Qty::ZERO; goods],
+                },
             })
         })
         .collect();
@@ -177,6 +216,8 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         living: w.agents.iter().filter(|a| a.alive).count() as u32,
         room_owner: agent.room.and_then(|r| w.station.rooms[r.index()].owner),
         room_powered: agent.room.is_none_or(|r| w.station.rooms[r.index()].powered),
+        own,
+        floor_own,
     }
 }
 

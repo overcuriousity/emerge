@@ -131,7 +131,15 @@ impl Simulation {
                     let outcome = action::finish(&mut self.world, id, &action, at, &mut self.rng);
                     self.courses[i].done.push(action);
                     sink.event(&Event { at, agent: id, kind: EventKind::Finished(action, outcome) });
-                    if let Some((owner, permitted)) = touched {
+                    // One record per owner whose thing or goods the action used, by ID.
+                    let mut owners = std::mem::take(&mut self.world.agents[i].used_of);
+                    let permitted = touched.is_some_and(|(_, permitted)| permitted);
+                    if let Some((owner, _)) = touched
+                        && let Err(slot) = owners.binary_search(&owner)
+                    {
+                        owners.insert(slot, owner);
+                    }
+                    for owner in owners {
                         sink.event(&Event { at, agent: id, kind: EventKind::Used { owner, permitted } });
                     }
                 } else {
@@ -290,7 +298,11 @@ impl Simulation {
     /// Reads a saved run and checks that its parts fit together, so that a damaged or
     /// hand-edited file is reported instead of crashing the run later.
     pub fn load(bytes: &[u8]) -> Result<Simulation, LoadError> {
-        let sim: Simulation = serde_json::from_slice(bytes)?;
+        let mut sim: Simulation = serde_json::from_slice(bytes)?;
+        // A run saved before goods were kept per owner has no lots: everything is its holder's.
+        if sim.world.lots.is_empty() {
+            sim.world.adopt_totals();
+        }
         let w = &sim.world;
         crate::data::validate_settings(&w.settings)?;
         let n = w.agents.len();
@@ -323,6 +335,15 @@ impl Simulation {
         }
         if w.agents.iter().any(|a| !room_ok(a.room)) {
             return bad("an agent is in a room that does not exist");
+        }
+        let place_ok = |p: crate::world::Place| match p {
+            crate::world::Place::Hands(a) => a.index() < n,
+            crate::world::Place::Inputs(o) | crate::world::Place::Outputs(o) | crate::world::Place::Stored(o) => o.index() < w.objects.len(),
+            crate::world::Place::Floor(r) => r.index() < rooms,
+            crate::world::Place::Air => true,
+        };
+        if w.lots.iter().any(|l| !place_ok(l.place) || l.good.index() >= goods || !agent_ok(l.owner)) || w.agents.iter().any(|a| a.used_of.iter().any(|o| o.index() >= n)) {
+            return bad("a lot names a place, a good or an owner that does not exist");
         }
         if w.breath_remainder.len() != needs || w.floor.len() != rooms || w.floor.iter().any(|f| f.len() != goods) || w.air.len() != goods {
             return bad("the floors or the air do not match the station and the catalogue");

@@ -11,6 +11,26 @@ use crate::object::ObjectTypeDef;
 use crate::units::{DAY, GoodId, HOUR, Minutes, NO_ROOM, NeedId, ObjectId, Qty, RecipeId};
 use crate::world::{ambient_fill_from, reserve_fill_net};
 
+/// Adds to what is one's own of a good, where the observation carries that at all.
+fn own_more(own: &mut [Qty], good: GoodId, qty: Qty) {
+    if let Some(slot) = own.get_mut(good.index()) {
+        *slot = slot.saturating_add(qty);
+    }
+}
+
+/// Takes up to `qty` from what is one's own of a good, and says how much that was: one's own
+/// goes first, as in the world.
+fn own_less(own: &mut [Qty], good: GoodId, qty: Qty) -> Qty {
+    match own.get_mut(good.index()) {
+        Some(slot) => {
+            let part = qty.min(*slot);
+            *slot = slot.saturating_sub(part);
+            part
+        }
+        None => Qty::ZERO,
+    }
+}
+
 fn minutes_of(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings) -> u64 {
     let m = match *action {
         Action::Gather { .. } | Action::GatherFrom { .. } => s.gather_minutes,
@@ -130,6 +150,9 @@ fn settle(view: &mut ObjectView, def: &ObjectTypeDef, cat: &Catalogue, to: Minut
             for slots in [&mut view.inputs, &mut view.outputs, &mut view.stored] {
                 slots[g] = kept(slots[g], good.leak_per_day, days);
             }
+            if let Some(mine) = view.own.get_mut(g) {
+                *mine = kept(*mine, good.leak_per_day, days);
+            }
         }
     }
     if !would_produce(view, def, to) {
@@ -174,6 +197,17 @@ fn settle(view: &mut ObjectView, def: &ObjectTypeDef, cat: &Catalogue, to: Minut
             }
         }
         view.next_process = (view.next_process + 1) % def.processes.len();
+        if !view.own.is_empty() {
+            for (g, q) in &p.outputs {
+                if view.mine && !def.vents_to_air.contains(g) {
+                    own_more(&mut view.own, *g, *q);
+                }
+            }
+            for (g, _) in &p.inputs {
+                let held = view.inputs[g.index()].saturating_add(view.outputs[g.index()]).saturating_add(view.stored[g.index()]);
+                view.own[g.index()] = view.own[g.index()].min(held);
+            }
+        }
     }
 }
 
@@ -231,14 +265,23 @@ fn pass_time(out: &mut Observation, needs: &mut Needs, from: Minutes, cat: &Cata
     }
     for (g, def) in cat.goods.iter().enumerate() {
         if let (Some(into), true) = (def.spoils_into, def.spoil_per_day > 0.0) {
-            let part = scaled(out.holdings[g], 1.0 - (-def.spoil_per_day * days).exp());
+            let share = 1.0 - (-def.spoil_per_day * days).exp();
+            let part = scaled(out.holdings[g], share);
             out.holdings[g] = out.holdings[g].saturating_sub(part);
             out.holdings[into.index()] = out.holdings[into.index()].saturating_add(part);
+            // What spoils stays its owner's.
+            if let Some(mine) = out.own.get(g).copied() {
+                let part = own_less(&mut out.own, GoodId(g as u16), scaled(mine, share));
+                own_more(&mut out.own, into, part);
+            }
         }
     }
     for (g, def) in cat.goods.iter().enumerate() {
         if def.leak_per_day > 0.0 {
             out.holdings[g] = kept(out.holdings[g], def.leak_per_day, days);
+            if let Some(mine) = out.own.get_mut(g) {
+                *mine = kept(*mine, def.leak_per_day, days);
+            }
         }
     }
     if out.room.is_some() {
@@ -290,8 +333,10 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 let nominal = by_skill.min(by_weight).min(view.stock);
                 let expected = scaled(nominal, counted_on(obs.skills.gather, obs.traits.risk_appetite, s));
                 view.stock = view.stock.saturating_sub(expected);
-                let held = &mut out.holdings[view.good.index()];
+                let good = view.good;
+                let held = &mut out.holdings[good.index()];
                 *held = held.saturating_add(expected);
+                own_more(&mut out.own, good, expected);
                 out.skills.gather = (out.skills.gather + s.skill_gain_per_use).min(1.0);
             }
         }
@@ -303,6 +348,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 let slot = &mut Arc::make_mut(&mut out.objects[v]).outputs[good.index()];
                 *slot = slot.saturating_sub(expected);
                 out.holdings[good.index()] = out.holdings[good.index()].saturating_add(expected);
+                take_own(&mut out, Some(v), good, expected);
                 out.skills.gather = (out.skills.gather + s.skill_gain_per_use).min(1.0);
             }
         }
@@ -326,6 +372,12 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 _ => Qty::ZERO,
             };
             out.holdings[good.index()] = held.saturating_sub(qty);
+            // One's own goes first and stays one's own where it is set down.
+            let mine = own_less(&mut out.own, good, qty);
+            match (into, place) {
+                (Some(_), Some(v)) => own_more(&mut Arc::make_mut(&mut out.objects[v]).own, good, mine),
+                _ => own_more(&mut out.floor_own, good, mine),
+            }
         }
         Action::Take { good, from } => {
             let limit = Qty::from_f64(s.handle_units).min(carryable(obs.carry_free, good, cat));
@@ -338,6 +390,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 let qty = limit.min(*slot);
                 *slot = slot.saturating_sub(qty);
                 out.holdings[good.index()] = out.holdings[good.index()].saturating_add(qty);
+                take_own(&mut out, if from.is_some() { place } else { None }, good, qty);
             }
         }
         Action::RestAt { minutes, .. } => {
@@ -353,6 +406,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 let def = &cat.objects[out.objects[v].kind.index()];
                 for (good, qty) in &def.repair {
                     out.holdings[good.index()] = out.holdings[good.index()].saturating_sub(*qty);
+                    own_less(&mut out.own, *good, *qty);
                 }
                 let view = Arc::make_mut(&mut out.objects[v]);
                 view.condition = (view.condition + s.repair_step).min(1.0);
@@ -367,8 +421,12 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                     (Some(_), Some(v)) => {
                         let view = Arc::make_mut(&mut out.objects[v]);
                         view.outputs[good.index()] = view.outputs[good.index()].saturating_add(qty);
+                        own_more(&mut view.own, good, qty);
                     }
-                    (None, _) if out.room.is_some() => out.floor[good.index()] = out.floor[good.index()].saturating_add(qty),
+                    (None, _) if out.room.is_some() => {
+                        out.floor[good.index()] = out.floor[good.index()].saturating_add(qty);
+                        own_more(&mut out.floor_own, good, qty);
+                    }
                     _ => {}
                 }
             }
@@ -379,11 +437,13 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
             for (good, qty) in &def.inputs {
                 let held = &mut out.holdings[good.index()];
                 *held = held.saturating_sub(*qty);
+                own_less(&mut out.own, *good, *qty);
             }
             let factor = counted_on(skill, obs.traits.risk_appetite, s);
             for (good, qty) in &def.outputs {
                 let held = &mut out.holdings[good.index()];
                 *held = held.saturating_add(scaled(*qty, factor));
+                own_more(&mut out.own, *good, scaled(*qty, factor));
             }
             let sk = &mut out.skills.recipes[recipe.index()];
             *sk = (*sk + s.skill_gain_per_use).min(1.0);
@@ -391,6 +451,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
         Action::Consume { good } => {
             let amount = consume_amount(&cat.goods[good.index()].effects, &obs.needs, out.holdings[good.index()], s.consume_max_units);
             out.holdings[good.index()] = out.holdings[good.index()].saturating_sub(amount);
+            own_less(&mut out.own, good, amount);
             let before = needs.fill.clone();
             for (need, fill) in &cat.goods[good.index()].effects {
                 needs.add(*need, fill * amount.as_f64());
@@ -435,7 +496,25 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
     }
     let carried: f64 = out.holdings.iter().zip(&cat.goods).map(|(q, g)| q.as_f64() * g.weight).sum();
     out.carry_free = (s.carry_capacity - carried).max(0.0);
+    // Never more one's own than there is.
+    for (mine, held) in out.own.iter_mut().zip(&out.holdings) {
+        *mine = (*mine).min(*held);
+    }
     out
+}
+
+/// Goods came into the agent's hands from a view (by index) or from the floor: what was its own
+/// there comes first and stays its own; of the rest, what is nobody's becomes its own, and what
+/// is another's stays theirs. The brain takes a thing's goods to be its owner's.
+fn take_own(out: &mut Observation, from_view: Option<usize>, good: GoodId, qty: Qty) {
+    let (mine, others) = match from_view {
+        Some(v) => {
+            let view = Arc::make_mut(&mut out.objects[v]);
+            (own_less(&mut view.own, good, qty), view.owner.is_some_and(|o| o != out.agent))
+        }
+        None => (own_less(&mut out.floor_own, good, qty), out.room_owner.is_some_and(|o| o != out.agent)),
+    };
+    own_more(&mut out.own, good, if others { mine } else { qty });
 }
 
 /// The actions open in a forecast state, by the same rules and order as the world's

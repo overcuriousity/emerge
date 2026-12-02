@@ -9,7 +9,7 @@ use crate::data::{NeedKind, Settings};
 use crate::infrastructure::Switch;
 use crate::station::Pos;
 use crate::units::{AgentId, GoodId, HOUR, Minutes, NO_ROOM, NeedId, ObjectId, Qty, RecipeId, SourceId};
-use crate::world::{SimRng, World};
+use crate::world::{Place, SimRng, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
@@ -318,27 +318,23 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) -> Minutes {
             }
             let inputs = w.catalogue.recipes[recipe.index()].inputs.clone();
             for (good, qty) in inputs {
-                let held = &mut w.agents[a.index()].holdings[good.index()];
-                let removed = qty.min(*held);
-                *held = held.saturating_sub(removed);
-                w.ledger.add_outflow(good, removed);
+                let used = w.destroy(Place::Hands(a), good, qty, Some(a));
+                w.note_used(a, &used);
             }
         }
         Action::Consume { good } => {
-            let agent = &mut w.agents[a.index()];
+            let agent = &w.agents[a.index()];
             let amount = consume_amount(&w.catalogue.goods[good.index()].effects, &agent.needs.fill, agent.holdings[good.index()], w.settings.consume_max_units);
-            agent.holdings[good.index()] = agent.holdings[good.index()].saturating_sub(amount);
-            agent.consuming = amount;
-            w.ledger.add_outflow(good, amount);
+            let used = w.destroy(Place::Hands(a), good, amount, Some(a));
+            w.note_used(a, &used);
+            w.agents[a.index()].consuming = amount;
             takes = Minutes(consume_minutes(amount, w.catalogue.goods[good.index()].minutes_per_unit, w.settings.consume_minutes));
         }
         Action::RestAt { object, .. } | Action::Relieve { at: Some(object) } => w.objects[object.index()].users.push(a),
         Action::Repair { object } => {
             for (good, qty) in w.object_type(object).repair.clone() {
-                let held = &mut w.agents[a.index()].holdings[good.index()];
-                let removed = qty.min(*held);
-                *held = held.saturating_sub(removed);
-                w.ledger.add_outflow(good, removed);
+                let used = w.destroy(Place::Hands(a), good, qty, Some(a));
+                w.note_used(a, &used);
             }
         }
         Action::Gather { .. }
@@ -393,8 +389,9 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             let src = &mut w.sources[source.0 as usize];
             let qty = by_skill.min(by_weight).min(src.stock);
             src.stock = src.stock.saturating_sub(qty);
+            // What one gathers is one's own.
+            w.receive(Place::Hands(a), good, qty, Some(a));
             let agent = &mut w.agents[a.index()];
-            agent.holdings[good.index()] = agent.holdings[good.index()].saturating_add(qty);
             agent.skills.gather = (agent.skills.gather + w.settings.skill_gain_per_use).min(1.0);
             Outcome::Got { good, qty }
         }
@@ -413,9 +410,8 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             let outputs = w.catalogue.recipes[recipe.index()].outputs.clone();
             let mut first = Outcome::Done;
             for (good, qty) in outputs {
-                let agent = &mut w.agents[a.index()];
-                agent.holdings[good.index()] = agent.holdings[good.index()].saturating_add(qty);
-                w.ledger.add_inflow(good, qty);
+                // What one makes is one's own.
+                w.create(Place::Hands(a), good, qty, Some(a));
                 if first == Outcome::Done {
                     first = Outcome::Got { good, qty };
                 }
@@ -452,55 +448,48 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             }
             let by_skill = Qty::from_f64(w.settings.handle_units * (1.0 + w.settings.skill_yield_bonus * skill));
             let qty = by_skill.min(carryable(w, a, good)).min(w.objects[object.index()].outputs[good.index()]);
-            let out = &mut w.objects[object.index()].outputs[good.index()];
-            *out = out.saturating_sub(qty);
+            // Whose the goods are does not change, except that what is nobody's becomes the taker's.
+            let moved = w.shift(Place::Outputs(object), Place::Hands(a), good, qty, Some(a), Some(a));
+            w.note_used(a, &moved);
             let agent = &mut w.agents[a.index()];
-            agent.holdings[good.index()] = agent.holdings[good.index()].saturating_add(qty);
             agent.skills.gather = (agent.skills.gather + w.settings.skill_gain_per_use).min(1.0);
             Outcome::Got { good, qty }
         }
         Action::Put { good, into } => {
             let held = w.agents[a.index()].holdings[good.index()];
             let handle = Qty::from_f64(w.settings.handle_units);
-            let qty = match into {
+            let (to, qty) = match into {
                 Some(object) => {
                     let qty = held.min(handle).min(room_for(w, object, good));
-                    let takes_input = w.object_type(object).takes_input(good);
-                    let o = &mut w.objects[object.index()];
-                    let slot = if takes_input { &mut o.inputs[good.index()] } else { &mut o.stored[good.index()] };
-                    *slot = slot.saturating_add(qty);
-                    qty
+                    (Some(if w.object_type(object).takes_input(good) { Place::Inputs(object) } else { Place::Stored(object) }), qty)
                 }
-                None => match w.agents[a.index()].room {
-                    Some(room) => {
-                        let qty = held.min(handle);
-                        let f = &mut w.floor[room.index()][good.index()];
-                        *f = f.saturating_add(qty);
-                        qty
-                    }
-                    None => Qty::ZERO,
-                },
+                None => (w.agents[a.index()].room.map(Place::Floor), held.min(handle)),
             };
-            let h = &mut w.agents[a.index()].holdings[good.index()];
-            *h = h.saturating_sub(qty);
-            Outcome::Left { good, qty }
-        }
-        Action::Take { good, from } => {
-            let limit = Qty::from_f64(w.settings.handle_units).min(carryable(w, a, good));
-            let slot = match from {
-                Some(object) => Some(&mut w.objects[object.index()].stored[good.index()]),
-                None => w.agents[a.index()].room.map(|r| &mut w.floor[r.index()][good.index()]),
-            };
-            let qty = match slot {
-                Some(slot) => {
-                    let qty = limit.min(*slot);
-                    *slot = slot.saturating_sub(qty);
+            let qty = match to {
+                // Set down, goods stay whose they were; one's own go first.
+                Some(to) => {
+                    w.shift(Place::Hands(a), to, good, qty, Some(a), None);
                     qty
                 }
                 None => Qty::ZERO,
             };
-            let h = &mut w.agents[a.index()].holdings[good.index()];
-            *h = h.saturating_add(qty);
+            Outcome::Left { good, qty }
+        }
+        Action::Take { good, from } => {
+            let limit = Qty::from_f64(w.settings.handle_units).min(carryable(w, a, good));
+            let from = match from {
+                Some(object) => Some(Place::Stored(object)),
+                None => w.agents[a.index()].room.map(Place::Floor),
+            };
+            let qty = match from {
+                Some(from) => {
+                    let qty = limit.min(w.total(from, good));
+                    let moved = w.shift(from, Place::Hands(a), good, qty, Some(a), Some(a));
+                    w.note_used(a, &moved);
+                    qty
+                }
+                None => Qty::ZERO,
+            };
             Outcome::Got { good, qty }
         }
         Action::Relieve { at } => {
@@ -511,14 +500,14 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             let mut first = Outcome::Done;
             for (need, good, qty) in made {
                 w.agents[a.index()].needs.fill[need.index()] = 1.0;
-                let slot = match (at, w.agents[a.index()].room) {
-                    (Some(object), _) => &mut w.objects[object.index()].outputs[good.index()],
-                    (None, Some(room)) => &mut w.floor[room.index()][good.index()],
+                let place = match (at, w.agents[a.index()].room) {
+                    (Some(object), _) => Place::Outputs(object),
+                    (None, Some(room)) => Place::Floor(room),
                     // Nowhere to put it: on the spot is only legal in a room.
                     (None, None) => continue,
                 };
-                *slot = slot.saturating_add(qty);
-                w.ledger.add_inflow(good, qty);
+                // What a body gives up is the agent's.
+                w.create(place, good, qty, Some(a));
                 if first == Outcome::Done {
                     first = Outcome::Left { good, qty };
                 }
@@ -627,6 +616,7 @@ mod tests {
     fn gather_from_empty_source_takes_time_and_yields_zero() {
         let (mut w, mut rng) = world_no_luck(1);
         w.ledger.inflow[WATER.index()] = w.ledger.inflow[WATER.index()].saturating_sub(w.sources[0].stock);
+        w.adopt_totals();
         w.sources[0].stock = Qty::ZERO;
         w.sources[0].per_day = Qty::ZERO;
         let a = Action::Gather { source: SourceId(0) };
@@ -641,6 +631,7 @@ mod tests {
         let (mut w, mut rng) = world_no_luck(1);
         w.agents[0].holdings[PLANTS.index()] = Qty::from_f64(17.5);
         w.ledger.inflow[PLANTS.index()] = w.ledger.inflow[PLANTS.index()].saturating_add(Qty::from_f64(15.5));
+        w.adopt_totals();
         let a = Action::Gather { source: SourceId(0) };
         start(&mut w, A0, &a);
         assert_eq!(finish(&mut w, A0, &a, Minutes(30), &mut rng), Outcome::Got { good: WATER, qty: Qty(500) });
@@ -680,6 +671,7 @@ mod tests {
         assert!(near(w.agents[0].needs.fill[N_WATER], 0.1 - 5.0 / 1440.0 + 0.25));
         w.agents[0].holdings[WATER.index()] = Qty(400);
         w.ledger.outflow[WATER.index()] = w.ledger.outflow[WATER.index()].saturating_add(Qty(600));
+        w.adopt_totals();
         let before = w.agents[0].needs.fill[N_WATER];
         start(&mut w, A0, &a);
         finish(&mut w, A0, &a, Minutes(10), &mut rng);
@@ -717,6 +709,7 @@ mod tests {
         w.catalogue.goods[WATER.index()].minutes_per_unit = 10.0;
         w.agents[0].holdings[WATER.index()] = Qty::units(6);
         w.ledger.inflow[WATER.index()] = w.ledger.inflow[WATER.index()].saturating_add(Qty::units(4));
+        w.adopt_totals();
         w.agents[0].needs.fill[N_WATER] = 0.25;
         let a = Action::Consume { good: WATER };
         // 0.75 short at 0.25 per unit: three units, at ten minutes each.
