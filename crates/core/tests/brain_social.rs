@@ -953,9 +953,11 @@ fn an_act_that_hurt_followed_becomes_suspect() {
     let mut o2 = at_with(&w, 160, vec![saw(1, 90, 1, off)]);
     o2.grid_up = false;
     b.decide(&o2, &options(&o2, &w.catalogue, &s), &mut rng);
-    // Met once, hurt followed once, one meeting without hurt counted in beforehand: a half.
-    assert!(near(b.suspicion.get(kind, &s), 0.5), "{}", b.suspicion.get(kind, &s));
-    assert!(near(harm_cost(&b, &o2, &off), 1.0), "doing it oneself now costs: {}", harm_cost(&b, &o2, &off));
+    // Met once, hurt followed 70 minutes later (nearly whole, of two days looked back), one
+    // meeting without hurt counted in beforehand: just under a half.
+    let suspect = (1.0 - 70.0 / (2.0 * DAY as f64)) / 2.0;
+    assert!(near(b.suspicion.get(kind, &s), suspect), "{}", b.suspicion.get(kind, &s));
+    assert!(near(harm_cost(&b, &o2, &off), 2.0 * suspect), "doing it oneself now costs: {}", harm_cost(&b, &o2, &off));
     assert_eq!(harm_cost(&b, &o2, &on), 0.0, "switching it on is another kind of act");
 
     // Someone else seen doing the same loses trust; the first, seen before anything had gone wrong, did not.
@@ -963,7 +965,7 @@ fn an_act_that_hurt_followed_becomes_suspect() {
     let o3 = at_with(&w, 200, vec![saw(1, 90, 1, off), saw(2, 190, 3, off)]);
     b.decide(&o3, &options(&o3, &w.catalogue, &s), &mut rng);
     assert_eq!(b.trust.get(AgentId(1), &s), before.0);
-    assert!(near(b.trust.get(AgentId(3), &s), before.1 - 0.2 * 0.5), "{}", b.trust.get(AgentId(3), &s));
+    assert!(near(b.trust.get(AgentId(3), &s), before.1 - 0.2 * suspect), "{}", b.trust.get(AgentId(3), &s));
 
     // The same hurt is not counted again while it lasts, and what is older than the look back is let go.
     let again = b.suspicion.get(kind, &s);
@@ -972,6 +974,48 @@ fn an_act_that_hurt_followed_becomes_suspect() {
     b.decide(&o4, &options(&o4, &w.catalogue, &s), &mut rng);
     assert!(b.suspicion.get(kind, &s) <= again);
     assert!(b.suspicion.recent.is_empty());
+}
+
+/// Traced on the station after the first fix: the grid went down most days, and by day 33 nearly
+/// every kind of act had been followed by a hurt, so all were suspect alike (melting ice at 1.0 to
+/// 1.6). Where hurt follows everything, nothing stands out; only what hurt follows more often
+/// than the rest is suspect.
+#[test]
+fn where_things_go_wrong_all_the_time_only_what_stands_out_is_suspect() {
+    use colony_core::brain::suspicion::ActKind;
+    let (w, mut b) = suspecting(|_| {});
+    let s = w.settings.clone();
+    let water = good(&w.catalogue, "water");
+    let hydro = object_of(&w, "hydroponics");
+    let drink = Action::Consume { good: water };
+    let rest = Action::Rest { minutes: 60 };
+    let off = Action::Operate { switch: Switch::Object(hydro), on: false };
+    let mut rng = SimRng::seed_from_u64(1);
+    // Thirty days. Every day people drink and rest. On two days in three the grid goes down in
+    // the evening; the thing is switched off only on those days, an hour before.
+    let mut id = 0;
+    for day in 0..30u64 {
+        let goes_down = day % 3 != 0;
+        let mut facts = Vec::new();
+        for (at, action) in [(60, drink), (120, rest), (600, drink)] {
+            id += 1;
+            facts.push(saw(id, day * DAY + at, 1, action));
+        }
+        if goes_down {
+            id += 1;
+            facts.push(saw(id, day * DAY + 1000, 3, off));
+        }
+        let noon = at_with(&w, day * DAY + 720, facts.clone());
+        b.decide(&noon, &options(&noon, &w.catalogue, &s), &mut rng);
+        let mut evening = at_with(&w, day * DAY + 1060, facts.clone());
+        evening.grid_up = !goes_down;
+        b.decide(&evening, &options(&evening, &w.catalogue, &s), &mut rng);
+        let night = at_with(&w, day * DAY + 1400, facts);
+        b.decide(&night, &options(&night, &w.catalogue, &s), &mut rng);
+    }
+    let of = |a: &Action| b.suspicion.get(ActKind::of(a, &b.object_kinds), &s);
+    assert!(of(&off) > 0.5, "hurt followed it every time, within the hour: {}", of(&off));
+    assert!(of(&drink) < 0.15 && of(&rest) < 0.15, "hurt followed these no more often than anything else: drink {}, rest {}", of(&drink), of(&rest));
 }
 
 /// Traced on the station the day this was built: within three weeks every agent held nearly
@@ -1011,7 +1055,7 @@ fn what_an_agent_can_explain_is_not_held_against_what_it_did() {
     gone.needs[air] = 0.0;
     b.decide(&gone, &options(&gone, &w.catalogue, &s), &mut rng);
     let once = b.suspicion.get(kind, &s);
-    assert!(once > 0.0 && once < 0.5, "drinking was met three times, the last before the air went: {once}");
+    assert!(once > 0.0 && once <= 0.5, "drinking was met three times, twice in the two days before the air went: {once}");
     let mut dark = at_with(&w, 76 * 60, facts.clone());
     dark.needs[air] = 0.0;
     dark.grid_up = false;
@@ -1045,7 +1089,7 @@ fn an_act_met_often_without_hurt_is_cleared_and_one_s_own_acts_count() {
     hurt.health = 0.8;
     b.decide(&hurt, &options(&hurt, &w.catalogue, &s), &mut rng);
     let (of_drinking, of_switching) = (b.suspicion.get(ActKind::of(&drink, &b.object_kinds), &s), b.suspicion.get(ActKind::of(&off, &b.object_kinds), &s));
-    assert!(of_switching >= 0.5, "{of_switching}");
+    assert!(of_switching >= 0.4, "hurt followed the one time it was met, against once in twenty for the rest: {of_switching}");
     assert!(of_drinking < 0.1, "met twenty times, hurt followed once: {of_drinking}");
 }
 

@@ -70,6 +70,9 @@ pub struct Suspicion {
     pub felt: Option<Felt>,
     /// When it was last hurt: one hurt is not counted again within the hour.
     pub hurt_at: Option<Minutes>,
+    /// All kinds together: how often any act was met, and how often hurt followed.
+    #[serde(default)]
+    pub all: Tally,
 }
 
 impl Suspicion {
@@ -84,16 +87,17 @@ impl Suspicion {
         &mut self.of[i].1
     }
 
-    /// How suspect a kind of act is, from 0 to 1: the share of the times it was met with that
-    /// hurt followed, with `suspicion_prior` meetings without hurt counted in beforehand.
+    /// How suspect a kind of act is, from 0 to 1: how much more often hurt followed it than hurt
+    /// followed everything else the agent met with. Where things go wrong all the time, an act
+    /// that things went wrong after is no more suspect than any other; it is the act that hurt
+    /// follows more often than the rest that stands out. `suspicion_prior` meetings without hurt
+    /// are counted in beforehand, for the kind and for the rest.
     pub fn get(&self, kind: ActKind, s: &Settings) -> f64 {
-        match self.of.binary_search_by_key(&kind, |(k, _)| *k) {
-            Ok(i) => {
-                let t = self.of[i].1;
-                (t.before_hurt / (t.met + s.suspicion_prior).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0)
-            }
-            Err(_) => 0.0,
-        }
+        let Ok(i) = self.of.binary_search_by_key(&kind, |(k, _)| *k) else { return 0.0 };
+        let t = self.of[i].1;
+        let own = t.before_hurt / (t.met + s.suspicion_prior).max(f64::MIN_POSITIVE);
+        let rest = (self.all.before_hurt - t.before_hurt).max(0.0) / ((self.all.met - t.met).max(0.0) + s.suspicion_prior).max(f64::MIN_POSITIVE);
+        if rest >= 1.0 { 0.0 } else { ((own - rest) / (1.0 - rest)).clamp(0.0, 1.0) }
     }
 
     /// An act was seen, done or told of.
@@ -102,6 +106,7 @@ impl Suspicion {
             return;
         }
         self.tally(kind).met += weight;
+        self.all.met += weight;
         self.recent.push((at, kind, by, weight));
         // An act already followed by a hurt that came before it was known is not counted again.
     }
@@ -111,7 +116,7 @@ impl Suspicion {
     /// was there, is gone; or it begins to lose health while none of its own needs is empty and
     /// there is air (an injury, a fouled room). Going thirsty, and the air thinning as it is
     /// breathed, are not hurts: the agent knows why. On a hurt, every kind of act met with in the
-    /// time looked back, and not yet held against its kind, is counted once as followed by hurt.
+    /// time looked back, and not yet held against its kind, is counted as followed by hurt.
     /// Returns whether it was hurt.
     pub fn feel(&mut self, obs: &Observation, cat: &Catalogue, s: &Settings) -> bool {
         if s.suspicion_days <= 0.0 {
@@ -130,15 +135,15 @@ impl Suspicion {
             return false;
         }
         self.hurt_at = Some(obs.now);
-        let mut kinds: Vec<(ActKind, f64)> = Vec::new();
-        for (_, kind, _, weight) in self.recent.drain(..) {
-            match kinds.iter_mut().find(|(k, _)| *k == kind) {
-                Some((_, most)) => *most = most.max(weight),
-                None => kinds.push((kind, weight)),
-            }
-        }
-        for (kind, weight) in kinds {
+        // Every meeting not yet held against its kind is, once.
+        // The nearer in time, the more: an act just before counts whole, one at the far end of the
+        // time looked back hardly at all.
+        let span = (s.suspicion_days * DAY as f64).max(1.0);
+        let now_at = obs.now.0;
+        let blamed: Vec<(ActKind, f64)> = self.recent.drain(..).map(|(at, kind, _, weight)| (kind, weight * (1.0 - now_at.saturating_sub(at.0) as f64 / span).clamp(0.0, 1.0))).collect();
+        for (kind, weight) in blamed {
             self.tally(kind).before_hurt += weight;
+            self.all.before_hurt += weight;
         }
         true
     }
