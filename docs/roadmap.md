@@ -5,6 +5,8 @@ Each entry names what has to exist in the world for it to emerge; nothing comes 
 
 ## Neural brains (next project after the core)
 
+The brain the project is aimed at (spec section 1): every agent decides through a network that keeps learning over its life. It is measured against the same scenario as the readable brain: an agent that sets up a toilet for paid use, keeps it up and is used or passed over as suits the others.
+
 The owner wants this explored. The core is built with a brain socket so that it needs no rewrite.
 
 - Every agent gets a small neural network that picks among its candidate options.
@@ -50,9 +52,9 @@ The owner wants this explored. The core is built with a brain socket so that it 
 
 ## Starting scenarios (later item)
 
-- Seeding is a property of the starting scenario, never of the core. A scenario sets who is there at the start and what they own, know and can do.
+- Seeding is a property of the starting scenario, never of the core. A scenario sets only starting resources, the station at the start, the deposits available and what the agents know beforehand; it never changes the rules of the world or what a kind of item is (spec section 5b).
 - The first version has one scenario: founders who know how to survive.
-- Later scenarios can seed more, for example a stranded SpaceX Mars mission whose crew arrives with specific skills, knowledge, equipment and roles.
+- Later scenarios can seed more, for example a stranded SpaceX Mars mission whose crew arrives with specific knowledge and equipment. Skills and roles are not handed out: they come from what the crew then does.
 - Once neural brains exist, a scenario can also import trained brains.
 
 ## Product

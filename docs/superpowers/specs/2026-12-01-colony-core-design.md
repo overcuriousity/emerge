@@ -14,6 +14,10 @@ A space station in which every inhabitant is an individual agent, and in which o
 They arise from agents pursuing needs with scarce resources.
 The project is personal and has no commercial goal; the appeal is watching emergence, in the end as an "aquarium" of people going about their lives.
 
+**What it is, in one sentence (decided, Dec 2).** A colony simulation in the manner of RimWorld, with two differences: nobody plays it, and nobody scripts it. Every agent acts and decides by itself, through a brain that learns and changes over its life (in the end a neural network), with no human intervention, inside a small closed world: one space station.
+
+**The scenario the design is measured against (decided, Dec 2).** It must be possible, through behaviour that emerged or was learnt and through nothing written for the purpose, that an agent who has grown wealthy enough to buy a toilet, or skilled enough at making toilets to do it well, sets one up for everyone's use as a business. The toilet earns by paid use. It costs: parts to keep it in repair, and the work of cleaning it. Other agents use it if that suits them better, or buy or build a toilet of their own if that does. Nothing in the code may name this business or any part of it. Section 5a lists what the world must provide for it to be possible.
+
 The first version exists to answer one question before anything else is built: do roles and a medium of exchange actually emerge from the rules?
 It runs with no server and no user interface, as fast as the machine allows, and reports what happened.
 It also lays the groundwork for agents driven by neural networks.
@@ -149,7 +153,7 @@ Splitting costs more power than recombining returns, so hydrogen stores energy a
 
 **The paste dispenser (decided; a stopgap until a better answer is found).** One machine that gives out extremely low quality food for free. It is fuelled by waste or any other organic material, and it is how founders and newcomers without property eat. It serves one agent at a time, so queues of the poor form in front of it. It belongs to nobody, wears like any machine, and gives nothing when nobody has fed or maintained it (Claude's call).
 
-**Furniture satisfies needs (decided).** A bed gives good rest, a toilet takes waste, a seat gives comfort, a shelf stores goods. Furniture is bought or made by the room's owner. Locks are on the roadmap.
+**Furniture satisfies needs (decided).** A bed gives good rest, a toilet takes waste, a seat gives comfort, a shelf stores goods. Furniture is bought or made (section 5a); who may place what in whose room is not a rule but a matter between the people concerned. Locks are on the roadmap.
 
 **Stats (decided).**
 
@@ -171,6 +175,38 @@ Splitting costs more power than recombining returns, so hydrogen stores energy a
 **Noticing.** An agent busy with something else, or walking past, notices only some of what happens nearby and in little detail. An agent performing observe notices nearly everything in full detail. Watching a place is therefore work, and a take can go unseen. Dwarf Fortress is the model (decided).
 
 **Luck (decided).** Actions can fail or succeed unusually at random: a craft is spoiled or turns out excellent, a machine breaks, a probe is lost. Skill shifts the odds but never removes them.
+
+## 5a. What the measuring scenario asks of the world (decided, Dec 2)
+
+Each line is a property of the world for everything of its kind, not for toilets. Where the build falls short of it today, the line says so; the stages in section 14 close the gaps.
+
+- **Anything in the station can be made.** Every kind of furniture and machine has a recipe: goods in, the object out, by craft; put sets it in place (section 7). Today no recipe makes an object; all of them come with the starting station.
+- **Anything owned can change owner.** An object, a room or a claim can be given like a good, and so bought, sold and paid with. Today only goods can be given; who owns an object is fixed at the start and cleared at death.
+- **Everything wears and costs parts to keep.** This holds for furniture as for machines (section 5, "Stats"). Today the toilet, the bed, the seat and the shelf do not wear.
+- **Use leaves dirt, and dirt puts people off.** A thing that is used gathers waste or dirt that someone has to carry away, and its state is seen by those choosing whether to use it. Today a toilet fills and must be emptied; nothing else gets dirty.
+- **The alternatives differ in what they are worth.** Meeting a need at a good, clean thing must be enough better than meeting it badly (on the floor, at a worn or dirty thing) that paying for the better can make sense. Today the floor costs little (dirt is only unpleasant), so there is little to pay for.
+- **Use can be paid for.** An owner and a user can agree access for payment, per use or per period (section 8). This exists.
+- **An owner can refuse those who do not pay.** How is the open point of this section. Today ownership is recorded and not enforced: anyone can use anything, and an unpermitted use costs the user only its scruples, its fear of what follows and the trust of those who notice. Whether that alone makes people pay is what the test of paying for air asks, and it has no answer yet. If it does not, the owner needs a physical means that is itself a made thing (a lock, section 13), never a rule that blocks.
+- **Skill and wealth decide who can.** Making something well takes practised skill, which pays in what is made and fades when unused (section 18); buying takes goods others accept. Neither is granted by the scenario beyond the start.
+- **The brain can find it.** Nothing above is offered as a ready plan. Setting up for others' use, charging, keeping up and cleaning have to come out of the same search, trial and learning as everything else, with the readable brain or the neural one.
+
+## 5b. What a scenario may set (decided, Dec 2)
+
+A scenario describes a starting point and nothing else. It sets only:
+
+1. **starting resources**: what goods each agent holds and what lies in the station;
+2. **the station at the start**: its map, the rooms, the objects standing in it, and whose each is;
+3. **the resource deposits available**: what can be brought in from outside, and from where;
+4. **what the agents know beforehand**: recipes, routines and facts given to some or all.
+
+A scenario does not set or change the rules of the world, and it does not set or change what any kind of item is: what a good does, weighs or spoils into, what an object takes, makes, costs to make or to repair, how needs drain. Those are the same in every scenario; they live in the catalogue and the settings, of which the world has one each.
+
+Where the build breaks this today, to be put right in stage 4:
+
+- a scenario names the catalogue it is written for, and there are two catalogues (the stage 1 harness's and the station's);
+- the rule by which newcomers arrive (the limit, how often, how much food must be spare) is written in the scenario; it is a rule of the world and belongs in the settings. What a newcomer brings and knows is the scenario's;
+- a scenario can start with agreements in force (the contributions for air and power). An agreement is neither a resource nor part of the station nor knowledge. Either it counts as a starting claim (a resource: section 8 treats a claim as property), or the founders start without them and have to make them. To be decided with the owner before stage 4;
+- the number of founders and how full their needs are at the start are set by the scenario. These are taken as part of "who is there at the start" and stay.
 
 ## 6. Agents
 
@@ -324,7 +360,7 @@ Valuation is the heart of the project and is built and tested first, with about 
 - Immigrants arrive with a few goods and with the knowledge the scenario gives them. They arrive when there is room for them (free sleeping places, food to spare), up to a settable limit (Claude's call).
 - No ageing, households or inheritance in this version.
 
-**Starting scenario (decided).** Who is there at the start, and what they own, know and can do, is set by a scenario, which is data outside the core. This version has one scenario, "founders who know how to survive":
+**Starting scenario (decided).** Who is there at the start, and what they own and know, is set by a scenario, which is data outside the core. What a scenario may set is limited (section 5b). This version has one scenario, "founders who know how to survive":
 
 - a small station with rooms, hallways, solar panels, the air and power machines, some food machines, one mining probe (decided) and stocks for the first weeks;
 - every founder knows all recipes and has plain subsistence routines: gather, craft, consume, swap directly with a neighbour;
@@ -383,8 +419,10 @@ Rust is decided. The rest of this section is Claude's call.
   1. Brain socket, valuation and the readable brain, with needs and the catalogue, in a small setup without space.
   2. The station as rooms on the grid, survival, the shared systems, and the isolated test of paying for air.
   3. Exchange and simple agreements, with sweeps and reports. **Go or no-go here on money and roles.**
-  4. Refrain and conditional terms, claim tokens changing hands, lying.
-  5. Building and extending the station, full item stats, energy cells.
+  4. What the measuring scenario asks of the world (section 5a): recipes that make objects, and placing them; objects, rooms and claims changing owner; wear and repair for all furniture; dirt from use; the worth of the alternatives set so that better can be worth paying for; scenarios cut back to what section 5b allows. Done when a hand-written test, with no brain, shows that an owner who builds, charges, repairs and cleans can end better off than one who does not, and that a user can be better off paying than not; and when one run is read for whether any agent came near it.
+  5. Refrain and conditional terms, claim tokens changing hands, lying; the owner's means of refusing those who do not pay, if stage 3 and 4 show that scruples and reputation do not suffice.
+  6. Extending the station itself (sections, rooms), full item stats, energy cells.
+  Then the neural brain (section 13), measured against the same scenario.
 
 ## 15. Left to the builder
 
