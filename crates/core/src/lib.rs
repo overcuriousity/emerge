@@ -1,6 +1,7 @@
 //! Headless colony simulation core. No input or output happens in this crate.
 
 pub mod action;
+pub mod agreement;
 pub mod brain;
 pub mod data;
 pub mod event;
@@ -18,6 +19,7 @@ pub mod units;
 pub mod world;
 
 pub use action::*;
+pub use agreement::*;
 pub use brain::*;
 pub use data::*;
 pub use event::*;

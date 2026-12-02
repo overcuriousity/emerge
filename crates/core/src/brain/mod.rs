@@ -132,6 +132,9 @@ pub struct Observation {
     /// The newest facts it knows, oldest first.
     #[serde(default)]
     pub facts: Arc<Vec<crate::knowledge::Fact>>,
+    /// Its own agreements in force, the newest few, with what it still owes under each.
+    #[serde(default)]
+    pub agreements: Arc<Vec<crate::agreement::AgreementView>>,
 }
 
 pub fn observe(w: &World, a: AgentId) -> Observation {
@@ -245,6 +248,7 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
             })
             .collect(),
         facts: Arc::new(crate::action::shown_facts(w, a)),
+        agreements: Arc::new(w.agreements_of(a)),
     }
 }
 
@@ -253,6 +257,8 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
 pub enum Choice {
     Act(usize),
     Plan(Vec<Action>),
+    /// Propose these terms to someone in the room, for so many days or open-ended.
+    Offer { with: AgentId, terms: Vec<crate::agreement::Term>, days: Option<u32> },
 }
 
 pub trait Brain {
@@ -276,6 +282,11 @@ pub trait Brain {
     /// world asks after a talk or a gift and clamps the answer. Trust is the brain's own business.
     fn regard(&self, _other: AgentId) -> f64 {
         1.0
+    }
+    /// Asked when another agent proposes terms: accept, reject, or counter once. `obs` is what the
+    /// brain sees now. Also asked of a proposer whose offer was countered.
+    fn consider(&mut self, _obs: &Observation, _proposal: &crate::agreement::Proposal, _rng: &mut SimRng) -> crate::agreement::Reply {
+        crate::agreement::Reply::Reject
     }
 }
 
@@ -308,6 +319,7 @@ impl Brain for ScriptedBrain {
 pub struct StubBrain {
     pub choice: Choice,
     pub regard: f64,
+    pub reply: crate::agreement::Reply,
 }
 
 impl Brain for StubBrain {
@@ -317,6 +329,9 @@ impl Brain for StubBrain {
     fn feedback(&mut self, _: &Observation, _: &Observation, _: &[Action], _: bool) {}
     fn regard(&self, _: AgentId) -> f64 {
         self.regard
+    }
+    fn consider(&mut self, _: &Observation, _: &crate::agreement::Proposal, _: &mut SimRng) -> crate::agreement::Reply {
+        self.reply.clone()
     }
 }
 
@@ -361,6 +376,14 @@ impl Brain for AnyBrain {
             AnyBrain::Scripted(b) => b.carry_on(start, now),
             AnyBrain::Stub(b) => b.carry_on(start, now),
             AnyBrain::Readable(b) => b.carry_on(start, now),
+        }
+    }
+    fn consider(&mut self, obs: &Observation, proposal: &crate::agreement::Proposal, rng: &mut SimRng) -> crate::agreement::Reply {
+        match self {
+            AnyBrain::Random(b) => b.consider(obs, proposal, rng),
+            AnyBrain::Scripted(b) => b.consider(obs, proposal, rng),
+            AnyBrain::Stub(b) => b.consider(obs, proposal, rng),
+            AnyBrain::Readable(b) => b.consider(obs, proposal, rng),
         }
     }
     fn regard(&self, other: AgentId) -> f64 {

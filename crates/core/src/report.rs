@@ -57,6 +57,7 @@ fn describe(action: &Action, outcome: &Outcome, began: Minutes, ended: Minutes, 
         Action::Attack { target } => format!("attack agent {}", target.0),
         Action::Observe { minutes } => format!("watch the room {minutes} min"),
         Action::Talk { to, .. } => format!("tell agent {} something", to.0),
+        Action::Agree { with, .. } => format!("speak with agent {} about an agreement", with.0),
     };
     match outcome {
         Outcome::Failed => format!("{text} (failed)"),
@@ -94,7 +95,7 @@ pub fn life_history(events: &[Event], agent: AgentId, cat: &Catalogue, kinds: &[
                     push(e.at, text, &mut lines);
                 }
             }
-            EventKind::Entered { .. } | EventKind::Infra(_) | EventKind::Used { .. } => {}
+            EventKind::Entered { .. } | EventKind::Infra(_) | EventKind::Used { .. } | EventKind::Agreed { .. } | EventKind::Declined { .. } | EventKind::Kept { .. } | EventKind::Broke { .. } | EventKind::Ended { .. } => {}
         }
     }
     lines.into_iter().map(|(at, text, n)| if n > 1 { format!("{}  {text} x{n}", clock(at)) } else { format!("{}  {text}", clock(at)) }).collect()

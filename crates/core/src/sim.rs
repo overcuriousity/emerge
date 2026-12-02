@@ -123,6 +123,10 @@ impl Simulation {
             self.queue.pop();
             self.world.now = at;
             if id == INFRASTRUCTURE {
+                // What has fallen due under agreements is settled first, then the machines run.
+                for (agent, kind) in crate::agreement::settle(&mut self.world, at) {
+                    sink.event(&Event { at, agent, kind });
+                }
                 for e in crate::infrastructure::tick(&mut self.world, at, &mut self.rng) {
                     sink.event(&Event { at, agent: INFRASTRUCTURE, kind: EventKind::Infra(e) });
                 }
@@ -146,6 +150,7 @@ impl Simulation {
                     self.world.agents[i].doing = None;
                     self.courses[i].done.push(action);
                     sink.event(&Event { at, agent: id, kind: EventKind::Finished(action, outcome) });
+                    crate::agreement::book(&mut self.world, id, &action, &outcome);
                     // One record per owner whose thing or goods the action used, by ID.
                     let mut owners = std::mem::take(&mut self.world.agents[i].used_of);
                     let permitted = touched.is_some_and(|(_, permitted)| permitted);
@@ -169,13 +174,17 @@ impl Simulation {
                     // Whatever is done in a room can be noticed by those in it.
                     if let Some(room) = self.world.agents[i].room {
                         let to = match action {
-                            Action::Give { to, .. } | Action::Talk { to, .. } => Some(to),
+                            Action::Give { to, .. } | Action::Talk { to, .. } | Action::Agree { with: to, .. } => Some(to),
                             Action::Attack { target } => Some(target),
                             _ => None,
                         };
                         let owner = if permitted { None } else { owners.first().copied() };
                         let what = crate::knowledge::What::Did { actor: id, action, outcome, owner };
                         crate::knowledge::notice(&mut self.world, room, id, to, what, at, &mut self.rng);
+                    }
+                    // Terms were put to the other, or an agreement was ended to its face.
+                    if let (Action::Agree { with, draft }, action::Outcome::Done) = (action, outcome) {
+                        self.conclude(id, with, draft, at, sink);
                     }
                     // An attack that hit: whatever the target was doing ends, then it is hurt.
                     if let (Action::Attack { target }, action::Outcome::Done) = (action, outcome) {
@@ -192,6 +201,7 @@ impl Simulation {
                     self.world.agents[i].doing = None;
                     if !still_walking {
                         sink.event(&Event { at, agent: id, kind: EventKind::Finished(action, action::Outcome::Done) });
+                        crate::agreement::book(&mut self.world, id, &action, &action::Outcome::Done);
                         match self.courses[i].waiting.take() {
                             Some(waiting) => arrived_for = Some(waiting),
                             None => self.courses[i].done.push(action),
@@ -365,12 +375,68 @@ impl Simulation {
 
         let candidates = action::candidates(&self.world, id);
         let choice = self.brains[i].decide(&observation, &candidates, &mut self.rng);
-        let mut plan = usable_plan(&choice, &candidates, &self.world, id);
-        sink.decision(&DecisionRecord { observation: observation.clone(), candidates, choice });
+        let mut plan = match &choice {
+            // Terms that can be proposed become a draft and the action of putting it to the other.
+            Choice::Offer { with, terms, days } if *days != Some(0) && crate::agreement::valid(&self.world, id, *with, terms) => {
+                let draft = self.world.draft(id, *with, terms.clone(), *days);
+                vec![Action::Agree { with: *with, draft }]
+            }
+            _ => usable_plan(&choice, &candidates, &self.world, id),
+        };
+        let deeds = if sink.wants_deeds() { observation.people.iter().flat_map(|p| crate::agreement::deeds(&observation, p.id, &self.world.catalogue)).collect() } else { Vec::new() };
+        sink.decision(&DecisionRecord { observation: observation.clone(), candidates, choice, deeds });
         let first = plan.remove(0);
         let expect = self.courses[i].expect;
         self.courses[i] = Course { current: None, rest: plan, done: Vec::new(), before: Some(observation.clone()), states: vec![observation], expect, ..Course::default() };
         first
+    }
+
+    /// What comes of an `Agree` that reached the other. For a draft: the other's brain is asked;
+    /// a counter with valid terms is put to the proposer once, and anything but acceptance
+    /// declines. For an agreement in force between the two: it is ended. Both parties learn the
+    /// outcome for certain, and those present may notice.
+    fn conclude(&mut self, from: AgentId, with: AgentId, id: crate::agreement::AgreementId, at: Minutes, sink: &mut dyn Sink) {
+        use crate::agreement::{Proposal, Reply, Status};
+        use crate::knowledge::{Fact, FactSource, What};
+        let Some(agreement) = self.world.agreement(id).cloned() else { return };
+        let what = match agreement.status {
+            Status::Over => return,
+            Status::InForce => {
+                self.world.close(id);
+                sink.event(&Event { at, agent: from, kind: EventKind::Ended { agreement: id, by: Some(from) } });
+                What::Ended { agreement: id }
+            }
+            Status::Drafted => {
+                // While drafted, `ends` holds how long it is to run.
+                let days = agreement.ends.map(|length| (length.0 / crate::units::DAY).min(u32::MAX as u64) as u32);
+                let reply = self.brains[with.index()].consider(&observe(&self.world, with), &Proposal { from, terms: agreement.terms.clone(), days }, &mut self.rng);
+                let settled = match reply {
+                    Reply::Accept => Ok(agreement.terms.clone()),
+                    Reply::Counter(terms) if crate::agreement::valid(&self.world, from, with, &terms) => {
+                        match self.brains[from.index()].consider(&observe(&self.world, from), &Proposal { from: with, terms: terms.clone(), days }, &mut self.rng) {
+                            Reply::Accept => Ok(terms),
+                            _ => Err(from),
+                        }
+                    }
+                    Reply::Reject | Reply::Counter(_) => Err(with),
+                };
+                match settled {
+                    Ok(terms) => {
+                        self.world.enforce(id, terms.clone(), at);
+                        sink.event(&Event { at, agent: from, kind: EventKind::Agreed { agreement: id, with, terms: terms.clone(), days } });
+                        What::Agreed { agreement: id, a: from, b: with, terms }
+                    }
+                    Err(by) => {
+                        self.world.close(id);
+                        sink.event(&Event { at, agent: from, kind: EventKind::Declined { by } });
+                        What::Declined { from, by }
+                    }
+                }
+            }
+        };
+        let Some(room) = self.world.agents[from.index()].room else { return };
+        let fact = crate::knowledge::notice(&mut self.world, room, from, Some(with), what.clone(), at, &mut self.rng);
+        self.world.learn(from, Fact { id: fact, at, source: FactSource::Own, detail: true, what });
     }
 
     pub fn save(&self) -> Vec<u8> {
@@ -425,10 +491,31 @@ impl Simulation {
             Action::Talk { to, .. } => to.index() < n,
             _ => true,
         };
-        let fact_ok = |f: &crate::knowledge::Fact| {
-            let crate::knowledge::What::Did { actor, action, owner, .. } = &f.what;
-            actor.index() < n && agent_ok(*owner) && action_ok(action) && !matches!(f.source, crate::knowledge::FactSource::Told(by) if by.index() >= n)
+        let term_ok = |t: &crate::agreement::Term| {
+            use crate::agreement::{Duty, Schedule};
+            let deed_ok = |d: &crate::agreement::Deed| {
+                d.good.is_none_or(|g| g.index() < goods) && d.object.is_none_or(|o| o.index() < w.objects.len()) && d.room.is_none_or(|r| r.index() < rooms) && agent_ok(d.toward)
+            };
+            let (Duty::Perform(d) | Duty::Refrain(d) | Duty::Permit(d)) = &t.duty;
+            t.by.index() < n && deed_ok(d) && !matches!(&t.schedule, Schedule::On { deed } if !deed_ok(deed))
         };
+        let fact_ok = |f: &crate::knowledge::Fact| {
+            use crate::knowledge::What;
+            let what_ok = match &f.what {
+                What::Did { actor, action, owner, .. } => actor.index() < n && agent_ok(*owner) && action_ok(action),
+                What::Agreed { a, b, terms, .. } => a.index() < n && b.index() < n && terms.iter().all(term_ok),
+                What::Declined { from, by } => from.index() < n && by.index() < n,
+                What::Kept { by, .. } | What::Broke { by, .. } => by.index() < n,
+                What::Ended { .. } => true,
+            };
+            what_ok && !matches!(f.source, crate::knowledge::FactSource::Told(by) if by.index() >= n)
+        };
+        let agreements_ok = w.agreements.iter().enumerate().all(|(i, a)| {
+            a.id.0 as usize == i && a.parties.len() == 2 && a.parties.iter().all(|p| p.index() < n) && a.progress.len() == a.terms.len() && a.terms.iter().all(term_ok)
+        });
+        if !agreements_ok || w.in_force.iter().any(|id| !w.agreement(*id).is_some_and(|a| a.status == crate::agreement::Status::InForce)) {
+            return bad("an agreement names an agent or a thing that does not exist");
+        }
         let place_ok = |p: crate::world::Place| match p {
             crate::world::Place::Hands(a) => a.index() < n,
             crate::world::Place::Inputs(o) | crate::world::Place::Outputs(o) | crate::world::Place::Stored(o) => o.index() < w.objects.len(),
@@ -486,6 +573,8 @@ fn usable_plan(choice: &Choice, candidates: &[Action], w: &World, a: AgentId) ->
             Some(first) if action::is_legal(w, a, first) => actions.clone(),
             _ => fallback(),
         },
+        // An offer that could be proposed was turned into its action before this; any other is unusable.
+        Choice::Offer { .. } => fallback(),
     }
 }
 

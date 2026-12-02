@@ -167,7 +167,7 @@ fn talking_and_giving_feed_belonging_by_regard() {
         let (mut sim, fact) = telling(false, |_| {});
         let w = good(&sim.world.catalogue, "water");
         let act = if give { Action::Give { to: A1, good: w, qty: Qty::units(1) } } else { Action::Talk { to: A1, fact } };
-        sim.set_brain(A0, AnyBrain::Stub(StubBrain { choice: Choice::Plan(vec![act, WAIT, WAIT, WAIT]), regard: regard_of_0 }));
+        sim.set_brain(A0, AnyBrain::Stub(StubBrain { choice: Choice::Plan(vec![act, WAIT, WAIT, WAIT]), regard: regard_of_0, reply: Reply::Reject }));
         let belonging = sim.world.catalogue.need("belonging").unwrap().index();
         let before = (sim.world.agents[0].needs.fill[belonging], sim.world.agents[1].needs.fill[belonging]);
         // Agent 0 is in a wait until minute 30; its one talk or gift comes right after.

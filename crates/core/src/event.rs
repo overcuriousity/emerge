@@ -21,6 +21,15 @@ pub enum EventKind {
     Used { owner: AgentId, permitted: bool },
     /// The agent walked into a room.
     Entered { room: RoomId },
+    /// Terms were accepted. The agent is the proposer.
+    Agreed { agreement: crate::agreement::AgreementId, with: AgentId, terms: Vec<crate::agreement::Term>, days: Option<u32> },
+    /// A proposal came to nothing: `by` said no. The agent is the proposer.
+    Declined { by: AgentId },
+    /// A term was performed, or was not, by the time it fell due. The agent is the one who owed it.
+    Kept { agreement: crate::agreement::AgreementId, term: u16 },
+    Broke { agreement: crate::agreement::AgreementId, term: u16 },
+    /// An agreement is over: ended by a party, or (none) run out, lapsed, settled, or a party died.
+    Ended { agreement: crate::agreement::AgreementId, by: Option<AgentId> },
     /// Something the infrastructure did, reported with the agent ID `u32::MAX`.
     Infra(crate::infrastructure::InfraEvent),
 }
@@ -39,12 +48,21 @@ pub struct DecisionRecord {
     pub observation: crate::brain::Observation,
     pub candidates: Vec<Action>,
     pub choice: crate::brain::Choice,
+    /// Every deed that could be asked of the agent or of each person it takes in: what the world
+    /// lists as proposable. Filled only for a sink that asks for it.
+    #[serde(default)]
+    pub deeds: Vec<(AgentId, crate::agreement::Deed)>,
 }
 
 /// Receives everything a run produces. The simulation itself stores none of it.
 pub trait Sink {
     fn event(&mut self, e: &Event);
     fn decision(&mut self, d: &DecisionRecord);
+    /// Whether decision records should list the proposable deeds. They are many, so a sink that
+    /// does not keep decisions leaves them out.
+    fn wants_deeds(&self) -> bool {
+        false
+    }
 }
 
 /// Discards everything.
@@ -106,5 +124,8 @@ impl Sink for VecSink {
     }
     fn decision(&mut self, d: &DecisionRecord) {
         self.decisions.push(d.clone());
+    }
+    fn wants_deeds(&self) -> bool {
+        true
     }
 }

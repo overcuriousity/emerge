@@ -126,6 +126,10 @@ impl Sink for Output {
             self.note(result);
         }
     }
+
+    fn wants_deeds(&self) -> bool {
+        self.decisions.is_some()
+    }
 }
 
 fn read(path: &Path) -> Result<String, String> {

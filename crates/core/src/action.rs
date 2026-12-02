@@ -44,6 +44,9 @@ pub enum Action {
     Observe { minutes: u32 },
     /// Tell someone in the same room a fact one knows.
     Talk { to: AgentId, fact: crate::knowledge::FactId },
+    /// Put drafted terms to someone in the same room; or, naming an agreement in force between
+    /// the two, end it to the other's face.
+    Agree { with: AgentId, draft: crate::agreement::AgreementId },
 }
 
 /// What kind of action it is, with its parameters left out.
@@ -66,6 +69,59 @@ pub enum ActionKind {
     Attack,
     Observe,
     Talk,
+    Agree,
+}
+
+impl ActionKind {
+    /// Every kind, in declaration order.
+    pub const ALL: [ActionKind; 18] = [
+        ActionKind::Gather,
+        ActionKind::Craft,
+        ActionKind::Consume,
+        ActionKind::Rest,
+        ActionKind::Wait,
+        ActionKind::Move,
+        ActionKind::GatherFrom,
+        ActionKind::Put,
+        ActionKind::Take,
+        ActionKind::RestAt,
+        ActionKind::Operate,
+        ActionKind::Repair,
+        ActionKind::Relieve,
+        ActionKind::Give,
+        ActionKind::Attack,
+        ActionKind::Observe,
+        ActionKind::Talk,
+        ActionKind::Agree,
+    ];
+
+    /// The kind's name as data files write it.
+    pub fn key(self) -> &'static str {
+        match self {
+            ActionKind::Gather => "gather",
+            ActionKind::Craft => "craft",
+            ActionKind::Consume => "consume",
+            ActionKind::Rest => "rest",
+            ActionKind::Wait => "wait",
+            ActionKind::Move => "move",
+            ActionKind::GatherFrom => "gather_from",
+            ActionKind::Put => "put",
+            ActionKind::Take => "take",
+            ActionKind::RestAt => "rest_at",
+            ActionKind::Operate => "operate",
+            ActionKind::Repair => "repair",
+            ActionKind::Relieve => "relieve",
+            ActionKind::Give => "give",
+            ActionKind::Attack => "attack",
+            ActionKind::Observe => "observe",
+            ActionKind::Talk => "talk",
+            ActionKind::Agree => "agree",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<ActionKind> {
+        ActionKind::ALL.into_iter().find(|k| k.key() == key)
+    }
 }
 
 impl Action {
@@ -88,6 +144,7 @@ impl Action {
             Action::Attack { .. } => ActionKind::Attack,
             Action::Observe { .. } => ActionKind::Observe,
             Action::Talk { .. } => ActionKind::Talk,
+            Action::Agree { .. } => ActionKind::Agree,
         }
     }
 }
@@ -142,6 +199,8 @@ pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
             out.extend(goods().map(|good| Action::Give { to: person, good, qty: w.agents[a.index()].holdings[good.index()].min(handful) }).filter(|action| possible(w, a, action)));
             out.push(Action::Attack { target: person });
             out.extend(tellable(&shown_facts(w, a), person, w.settings.facts_offered).map(|fact| Action::Talk { to: person, fact }));
+            // An agreement in force between the two can be ended to the other's face.
+            out.extend(w.agreements_of(a).iter().filter(|x| x.with == person).map(|x| Action::Agree { with: person, draft: x.id }));
         }
         out.extend(w.settings.observe_options_minutes.iter().map(|m| Action::Observe { minutes: *m }));
     }
@@ -163,7 +222,7 @@ pub fn place_of(w: &World, a: AgentId, action: &Action) -> Option<Pos> {
         Action::Craft { recipe } => machine_for(w, a, recipe).and_then(at),
         Action::Gather { .. } | Action::Consume { .. } | Action::Rest { .. } | Action::Wait { .. } => None,
         // Between people everything happens where they stand: in the same room.
-        Action::Give { .. } | Action::Attack { .. } | Action::Observe { .. } | Action::Talk { .. } => None,
+        Action::Give { .. } | Action::Attack { .. } | Action::Observe { .. } | Action::Talk { .. } | Action::Agree { .. } => None,
     }
 }
 
@@ -317,6 +376,14 @@ fn possible(w: &World, a: AgentId, action: &Action) -> bool {
         Action::Attack { target } => w.together(a, target),
         Action::Observe { minutes } => agent.room.is_some() && w.settings.observe_options_minutes.contains(&minutes),
         Action::Talk { to, fact } => w.together(a, to) && agent.knowledge.iter().any(|f| f.id == fact),
+        Action::Agree { with, draft } => {
+            w.together(a, with)
+                && w.agreement(draft).is_some_and(|x| match x.status {
+                    crate::agreement::Status::Drafted => x.parties == [a, with],
+                    crate::agreement::Status::InForce => x.parties.contains(&a) && x.parties.contains(&with),
+                    crate::agreement::Status::Over => false,
+                })
+        }
     }
 }
 
@@ -330,6 +397,7 @@ pub fn duration(w: &World, action: &Action) -> Minutes {
         Action::Give { .. } => w.settings.give_minutes,
         Action::Attack { .. } => w.settings.attack_minutes,
         Action::Talk { .. } => w.settings.talk_minutes,
+        Action::Agree { .. } => w.settings.agree_minutes,
         Action::GatherFrom { .. } => w.settings.gather_minutes,
         Action::Put { .. } => w.settings.put_minutes,
         Action::Take { .. } => w.settings.take_minutes,
@@ -396,6 +464,7 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) -> Minutes {
         | Action::Attack { .. }
         | Action::Observe { .. }
         | Action::Talk { .. }
+        | Action::Agree { .. }
         | Action::Relieve { at: None } => {}
     }
     takes
@@ -486,6 +555,19 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             // The giver's own go first and become the receiver's; what was another's stays theirs.
             w.shift(Place::Hands(a), Place::Hands(to), good, qty, Some(a), Some(to));
             Outcome::Left { good, qty }
+        }
+        Action::Agree { with, draft } => {
+            // The other must still be there. What comes of it (the answer, or the ending of an
+            // agreement in force) is the run loop's to settle, since it asks the brains.
+            let live = w.agreement(draft).is_some_and(|x| x.status != crate::agreement::Status::Over && x.parties.contains(&a) && x.parties.contains(&with));
+            if live && w.together(a, with) {
+                Outcome::Done
+            } else {
+                if w.agreement(draft).is_some_and(|x| x.status == crate::agreement::Status::Drafted) {
+                    w.close(draft);
+                }
+                Outcome::Failed
+            }
         }
         Action::Talk { to, fact } => {
             // The listener learns the fact as told by the speaker, unless it knows it already.

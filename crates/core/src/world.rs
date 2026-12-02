@@ -160,6 +160,12 @@ pub struct World {
     /// The ID the next fact gets.
     #[serde(default)]
     pub next_fact: u32,
+    /// Every agreement ever drafted, by ID: the engine's true record, which no agent sees.
+    #[serde(default)]
+    pub agreements: Vec<crate::agreement::Agreement>,
+    /// The IDs of those in force, ascending.
+    #[serde(default)]
+    pub in_force: Vec<crate::agreement::AgreementId>,
 }
 
 impl World {
@@ -266,7 +272,8 @@ impl World {
         }
 
         let breath_remainder = vec![0; catalogue.needs.len()];
-        let mut w = World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, last_tick: Minutes(0), breath_remainder, lots: Vec::new(), next_fact: 0 };
+        let mut w = World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, last_tick: Minutes(0), breath_remainder, lots: Vec::new(), next_fact: 0, agreements: Vec::new(), in_force: Vec::new() };
+        w.start_agreements(scenario);
         // Whose everything is at the start: what one holds is one's own, what an object holds is
         // its owner's, the air is nobody's.
         w.adopt_totals();
@@ -725,14 +732,45 @@ impl World {
             }
             Action::Gather { .. } | Action::Consume { .. } | Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => None,
             // What is done to a person, or to nothing, touches nobody's thing.
-            Action::Give { .. } | Action::Attack { .. } | Action::Observe { .. } | Action::Talk { .. } => None,
+            Action::Give { .. } | Action::Attack { .. } | Action::Observe { .. } | Action::Talk { .. } | Action::Agree { .. } => None,
         };
         owner.filter(|o| *o != a)
     }
 
-    /// Whether an agreement in force lets the agent do this to the owner's thing.
-    pub fn permitted(&self, _a: AgentId, _action: &crate::action::Action) -> bool {
-        false
+    /// Whether an agreement in force lets the agent do this to the owner's thing: one between the
+    /// two with a permit by the owner whose deed covers the action.
+    pub fn permitted(&self, a: AgentId, action: &crate::action::Action) -> bool {
+        use crate::agreement::Duty;
+        let Some(owner) = self.owner_touched(a, action) else { return false };
+        self.in_force.iter().filter_map(|id| self.agreement(*id)).any(|x| {
+            x.parties.contains(&a) && x.parties.contains(&owner) && x.terms.iter().any(|t| t.by == owner && matches!(&t.duty, Duty::Permit(deed) if deed.covers(a, action, self)))
+        })
+    }
+
+    /// Puts the scenario's agreements in force at minute 0.
+    fn start_agreements(&mut self, scenario: &Scenario) {
+        use crate::agreement::{Deed, Duty, Term};
+        for setup in &scenario.agreements {
+            let (a, b) = (AgentId(setup.a), AgentId(setup.b));
+            let party = |is_a: bool| if is_a { a } else { b };
+            let terms: Vec<Term> = setup
+                .terms
+                .iter()
+                .map(|t| {
+                    let by = party(t.by_a);
+                    // An object type means the object of that type the term's party owns, else the first.
+                    let object = t.object.and_then(|kind| {
+                        let of_kind = || self.objects.iter().filter(move |o| o.kind == kind);
+                        of_kind().find(|o| o.owner == Some(by)).or_else(|| of_kind().next()).map(|o| o.id)
+                    });
+                    let room = if t.room { self.agents.get(by.index()).and_then(|x| x.room) } else { None };
+                    let deed = Deed { kind: t.kind, good: t.good, qty: t.qty, object, room, toward: t.toward_a.map(party), minutes: t.minutes };
+                    Term { by, duty: if t.permit { Duty::Permit(deed) } else { Duty::Perform(deed) }, schedule: t.schedule }
+                })
+                .collect();
+            let id = self.draft(a, b, terms.clone(), setup.days);
+            self.enforce(id, terms, Minutes(0));
+        }
     }
 
     pub fn carried_weight(&self, a: AgentId) -> f64 {

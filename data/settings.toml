@@ -124,3 +124,13 @@ threat_wealth_gain = 1.0
 threat_wealth_units = 50.0
 # Skill gained by watching someone more skilled.
 skill_gain_per_observation = 0.002
+
+# Agreements. One mechanism, no agreement types.
+agree_minutes = 5
+max_terms = 6
+# An agreement lapses when one of its terms is broken this many periods running.
+lapse_after_breaks = 3
+agreements_shown = 8
+# Refrain terms and terms conditional on events belong to stage 4.
+terms_refrain = false
+terms_conditional = false

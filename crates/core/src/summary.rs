@@ -12,8 +12,8 @@ use crate::sim::Simulation;
 use crate::units::{AgentId, Minutes, NeedId};
 
 /// The order of `Summary::minutes_by_action`.
-pub const ACTION_NAMES: [&str; SLOTS] = ["gather", "craft", "consume", "rest", "wait", "walk", "put", "take", "operate", "repair", "relieve", "give", "attack", "observe", "talk"];
-const SLOTS: usize = 15;
+pub const ACTION_NAMES: [&str; SLOTS] = ["gather", "craft", "consume", "rest", "wait", "walk", "put", "take", "operate", "repair", "relieve", "give", "attack", "observe", "talk", "agree"];
+const SLOTS: usize = 16;
 
 fn action_slot(action: &Action) -> usize {
     match action {
@@ -32,6 +32,7 @@ fn action_slot(action: &Action) -> usize {
         Action::Attack { .. } => 12,
         Action::Observe { .. } => 13,
         Action::Talk { .. } => 14,
+        Action::Agree { .. } => 15,
     }
 }
 
@@ -70,7 +71,7 @@ impl Sink for Summary {
                 }
             }
             EventKind::Died { cause, .. } => self.deaths.push((e.agent, e.at, *cause)),
-            EventKind::Entered { .. } | EventKind::Infra(_) | EventKind::Used { .. } => {}
+            EventKind::Entered { .. } | EventKind::Infra(_) | EventKind::Used { .. } | EventKind::Agreed { .. } | EventKind::Declined { .. } | EventKind::Kept { .. } | EventKind::Broke { .. } | EventKind::Ended { .. } => {}
         }
     }
 

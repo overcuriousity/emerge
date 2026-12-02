@@ -27,6 +27,15 @@ pub enum FactSource {
 pub enum What {
     /// Someone finished an action. `owner`: whose thing or goods it used, if another's and without a permit.
     Did { actor: AgentId, action: Action, outcome: Outcome, owner: Option<AgentId> },
+    /// `a` proposed these terms to `b`, and they were accepted.
+    Agreed { agreement: crate::agreement::AgreementId, a: AgentId, b: AgentId, terms: Vec<crate::agreement::Term> },
+    /// A proposal by `from` came to nothing: `by` said no.
+    Declined { from: AgentId, by: AgentId },
+    /// `by` performed, or did not perform, a term by the time it fell due.
+    Kept { agreement: crate::agreement::AgreementId, by: AgentId, term: u16 },
+    Broke { agreement: crate::agreement::AgreementId, by: AgentId, term: u16 },
+    /// An agreement was ended.
+    Ended { agreement: crate::agreement::AgreementId },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,6 +61,23 @@ impl What {
                 let outcome = if *outcome == Outcome::Failed { Outcome::Failed } else { Outcome::Done };
                 What::Did { actor: *actor, action, outcome, owner: *owner }
             }
+            What::Agreed { agreement, a, b, terms } => {
+                use crate::agreement::{Deed, Duty, Term};
+                let blur = |d: Deed| Deed { qty: Qty::ZERO, minutes: 0, ..d };
+                let terms = terms
+                    .iter()
+                    .map(|t| Term {
+                        duty: match t.duty {
+                            Duty::Perform(d) => Duty::Perform(blur(d)),
+                            Duty::Refrain(d) => Duty::Refrain(blur(d)),
+                            Duty::Permit(d) => Duty::Permit(blur(d)),
+                        },
+                        ..*t
+                    })
+                    .collect();
+                What::Agreed { agreement: *agreement, a: *a, b: *b, terms }
+            }
+            other => other.clone(),
         }
     }
 }
@@ -94,6 +120,7 @@ pub fn notice(w: &mut World, room: RoomId, actor: AgentId, to: Option<AgentId>, 
     w.next_fact = w.next_fact.wrapping_add(1);
     let owner = match &what {
         What::Did { owner, .. } => *owner,
+        _ => None,
     };
     let glance = what.at_a_glance();
     for other in w.present(room) {
@@ -118,7 +145,7 @@ pub fn notice(w: &mut World, room: RoomId, actor: AgentId, to: Option<AgentId>, 
 
 /// Learning by watching: an observer who sees someone more skilled at what the action uses gains a little of it.
 fn teach(w: &mut World, watcher: AgentId, what: &What) {
-    let What::Did { actor, action, .. } = what;
+    let What::Did { actor, action, .. } = what else { return };
     let gain = w.settings.skill_gain_per_observation;
     match *action {
         Action::Gather { .. } | Action::GatherFrom { .. } => {
@@ -163,7 +190,7 @@ pub fn threat_fill(w: &World, a: AgentId, def: &crate::data::NeedDef) -> f64 {
     let since = w.now.0.saturating_sub((def.memory_days * crate::units::DAY as f64) as u64);
     let mut sum = 0.0;
     for fact in agent.knowledge.iter().filter(|f| f.at.0 >= since) {
-        let What::Did { action, outcome, owner, .. } = &fact.what;
+        let What::Did { action, outcome, owner, .. } = &fact.what else { continue };
         let attack_on = match action {
             Action::Attack { target } if *outcome == Outcome::Done => Some(*target),
             _ => None,

@@ -104,6 +104,12 @@ pub struct Settings {
     pub threat_wealth_gain: f64,
     pub threat_wealth_units: f64,
     pub skill_gain_per_observation: f64,
+    pub agree_minutes: u32,
+    pub max_terms: usize,
+    pub lapse_after_breaks: u32,
+    pub agreements_shown: usize,
+    pub terms_refrain: bool,
+    pub terms_conditional: bool,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -168,7 +174,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         }
     }
     // Every action must take at least one minute, or time would not advance.
-    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes), ("put_minutes", s.put_minutes), ("take_minutes", s.take_minutes), ("infrastructure_tick_minutes", s.infrastructure_tick_minutes), ("operate_minutes", s.operate_minutes), ("repair_minutes", s.repair_minutes), ("relieve_minutes", s.relieve_minutes), ("give_minutes", s.give_minutes), ("attack_minutes", s.attack_minutes), ("talk_minutes", s.talk_minutes)];
+    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes), ("put_minutes", s.put_minutes), ("take_minutes", s.take_minutes), ("infrastructure_tick_minutes", s.infrastructure_tick_minutes), ("operate_minutes", s.operate_minutes), ("repair_minutes", s.repair_minutes), ("relieve_minutes", s.relieve_minutes), ("give_minutes", s.give_minutes), ("attack_minutes", s.attack_minutes), ("talk_minutes", s.talk_minutes), ("agree_minutes", s.agree_minutes), ("lapse_after_breaks", s.lapse_after_breaks)];
     for (name, value) in durations {
         if value == 0 {
             return Err(invalid(F, name, "must be at least 1"));
@@ -741,6 +747,66 @@ pub struct Scenario {
     /// Routines the founders know from the start.
     #[serde(default)]
     pub routines: Vec<RoutineDef>,
+    /// Agreements in force from the start.
+    #[serde(default)]
+    pub agreements: Vec<AgreementSetup>,
+}
+
+/// An agreement between agents `a` and `b` that is in force when the simulation starts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgreementSetup {
+    pub a: u32,
+    pub b: u32,
+    pub days: Option<u32>,
+    pub terms: Vec<TermSetup>,
+}
+
+/// A term of a scenario's agreement, before it is bound to agents and objects.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TermSetup {
+    /// Whether the term is `a`'s (else `b`'s).
+    pub by_a: bool,
+    /// A permit, not a duty to act.
+    pub permit: bool,
+    pub kind: crate::action::ActionKind,
+    pub good: Option<GoodId>,
+    pub qty: Qty,
+    /// A kind of object: the one of that kind the term's party owns, else the first.
+    pub object: Option<ObjectTypeId>,
+    /// The room the term's party starts in.
+    pub room: bool,
+    /// Toward `a` (true) or `b` (false).
+    pub toward_a: Option<bool>,
+    pub minutes: u32,
+    pub schedule: crate::agreement::Schedule,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAgreement {
+    a: RawAgents,
+    b: u32,
+    days: Option<u32>,
+    #[serde(default)]
+    term: Vec<RawTerm>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTerm {
+    by: String,
+    perform: Option<String>,
+    permit: Option<String>,
+    good: Option<String>,
+    qty: Option<f64>,
+    object: Option<String>,
+    #[serde(default)]
+    room: bool,
+    toward: Option<String>,
+    #[serde(default)]
+    minutes: u32,
+    within_minutes: Option<u32>,
+    every_minutes: Option<u32>,
 }
 
 /// A routine given by the scenario. Its steps name kinds of object; each agent binds them to the
@@ -870,6 +936,8 @@ struct RawScenario {
     agent_start: Vec<Pos>,
     #[serde(default)]
     routine: Vec<RawRoutine>,
+    #[serde(default)]
+    agreement: Vec<RawAgreement>,
     agents: u32,
     start_fill: f64,
     #[serde(default)]
@@ -953,6 +1021,7 @@ pub fn parse_scenario(text: &str, cat: &Catalogue) -> Result<Scenario, DataError
         air: Vec::new(),
         agent_start: raw.agent_start.clone(),
         routines: Vec::new(),
+        agreements: Vec::new(),
     };
     let station = sc.station()?;
     let has_map = !station.rooms.is_empty();
@@ -1031,6 +1100,73 @@ pub fn parse_scenario(text: &str, cat: &Catalogue) -> Result<Scenario, DataError
             steps.push(step(cat, &entry, st)?);
         }
         sc.routines.push(RoutineDef { agents, prior_rate: r.prior_rate, steps });
+    }
+    for (i, a) in raw.agreement.iter().enumerate() {
+        let entry = format!("agreement {i}");
+        if a.b >= raw.agents {
+            return Err(invalid(F, entry, format!("b = {} is not an agent (there are {})", a.b, raw.agents)));
+        }
+        let others: Vec<u32> = match &a.a {
+            RawAgents::All(word) if word == "all" => (0..raw.agents).collect(),
+            RawAgents::All(word) => return Err(invalid(F, entry, format!("a is \"all\" or a list of indices, not \"{word}\""))),
+            RawAgents::Some(list) => {
+                if let Some(bad) = list.iter().find(|x| **x >= raw.agents) {
+                    return Err(invalid(F, entry, format!("agent {bad} does not exist (there are {})", raw.agents)));
+                }
+                list.clone()
+            }
+        };
+        if a.term.is_empty() || a.days == Some(0) {
+            return Err(invalid(F, entry, "needs at least one term, and days of at least 1 if given"));
+        }
+        let side = |word: &str| match word {
+            "a" => Ok(true),
+            "b" => Ok(false),
+            other => Err(invalid(F, entry.clone(), format!("a party is \"a\" or \"b\", not \"{other}\""))),
+        };
+        let mut terms = Vec::with_capacity(a.term.len());
+        for t in &a.term {
+            let (permit, key) = match (&t.perform, &t.permit) {
+                (Some(k), None) => (false, k),
+                (None, Some(k)) => (true, k),
+                _ => return Err(invalid(F, entry, "a term names exactly one of perform and permit")),
+            };
+            let kind = crate::action::ActionKind::from_key(key).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: key.clone() })?;
+            let schedule = match (t.within_minutes, t.every_minutes) {
+                (Some(within), None) if within >= 1 => crate::agreement::Schedule::Once { within },
+                (None, Some(period)) if period >= 1 => crate::agreement::Schedule::Every { period },
+                _ => return Err(invalid(F, entry, "a term has exactly one of within_minutes and every_minutes, at least 1")),
+            };
+            let qty = t.qty.unwrap_or(0.0);
+            if !ok_rate(qty) {
+                return Err(invalid(F, entry, "qty must be a non-negative number"));
+            }
+            terms.push(TermSetup {
+                by_a: side(&t.by)?,
+                permit,
+                kind,
+                good: match &t.good {
+                    Some(k) => Some(good(&entry, k)?),
+                    None => None,
+                },
+                qty: Qty::from_f64(qty),
+                object: match &t.object {
+                    Some(k) => Some(cat.object(k).ok_or_else(|| DataError::UnknownKey { file: F, entry: entry.clone(), key: k.clone() })?),
+                    None => None,
+                },
+                room: t.room,
+                toward_a: match &t.toward {
+                    Some(word) => Some(side(word)?),
+                    None => None,
+                },
+                minutes: t.minutes,
+                schedule,
+            });
+        }
+        // One agreement per listed agent other than `b`.
+        for other in others.into_iter().filter(|x| *x != a.b) {
+            sc.agreements.push(AgreementSetup { a: other, b: a.b, days: a.days, terms: terms.clone() });
+        }
     }
     Ok(sc)
 }
