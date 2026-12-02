@@ -227,3 +227,38 @@ fn the_station_still_lives_with_owners_and_contributions() {
         assert_eq!(sim.world.check_conservation(), Ok(()));
     }
 }
+
+/// Traced on day 26 of the station: the thirstiest agent, hungry too and with its hands full of
+/// waste, judged itself better off the less water it held, and gave its last water away. Waste
+/// counts as the food it could become by way of machines that also take water; with a little
+/// water in hand that water capped how much of the waste counted, with none nothing capped it.
+/// More of anything in hand must never make an agent judge itself worse off.
+#[test]
+fn more_in_hand_is_never_worse() {
+    use colony_core::brain::readable::standing_of;
+    let sim = build_shipped_station(1, BrainKind::Readable);
+    let w = &sim.world;
+    let (cat, s) = (&w.catalogue, &w.settings);
+    for agent in [0u32, 12] {
+        let mut obs = observe(w, AgentId(agent));
+        obs.holdings.fill(Qty::ZERO);
+        obs.own.fill(Qty::ZERO);
+        obs.needs[cat.need("water").unwrap().index()] = 0.0;
+        obs.needs[cat.need("food").unwrap().index()] = 0.0;
+        for carried in ["waste", "ice", "ore", "nutrients"] {
+            let mut with = obs.clone();
+            with.holdings[good(cat, carried).index()] = Qty::units(15);
+            for more in ["water", "nutrients", "plants", "parts", "hydrogen", "ice"] {
+                let g = good(cat, more).index();
+                let mut last = f64::NEG_INFINITY;
+                for units in [0.0, 0.1, 0.4, 1.0, 2.0, 4.0] {
+                    let mut o = with.clone();
+                    o.holdings[g] = o.holdings[g].saturating_add(Qty::from_f64(units));
+                    let standing = standing_of(&o, cat, s);
+                    assert!(standing >= last - 1e-9, "agent {agent} carrying {carried}: with {units} more {more} it stands at {standing}, with less at {last}");
+                    last = standing;
+                }
+            }
+        }
+    }
+}

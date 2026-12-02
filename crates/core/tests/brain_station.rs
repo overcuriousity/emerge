@@ -89,12 +89,16 @@ fn a_machine_in_view_turns_inputs_into_what_it_makes() {
     o.needs[w.catalogue.need("food").unwrap().index()] = 0.1;
     let with_water = potential(&holding(&w, &[("nutrients", 1.0), ("water", 0.25)]), &o, &fresh(&w), &w.catalogue, &w.settings);
     // 0.25 water is enough for 0.125 nutrients: 0.125 x 4 plants per nutrient, at three steps for a
-    // machine's process (put in, run, collect; stage 3, Task 1).
+    // machine's process (put in, run, collect; stage 3, Task 1). The other 0.875 nutrients count
+    // as all of them would with no water in hand, one discount more for the water to be fetched.
+    // (Until stage 3 they counted for nothing, so that a little water in hand made the nutrients
+    // worth less than no water did: traced as agents giving their last water away.)
     let process = 0.8f64.powi(3);
-    assert!((with_water[plants.index()] - 0.125 * 4.0 * process).abs() < 1e-9, "{with_water:?}");
+    assert!((with_water[plants.index()] - (0.125 * 4.0 * process + 0.875 * 4.0 * process * 0.8)).abs() < 1e-9, "{with_water:?}");
     let without = potential(&holding(&w, &[("nutrients", 1.0)]), &o, &fresh(&w), &w.catalogue, &w.settings);
     // No water in hand: the partner costs one more discount.
     assert!((without[plants.index()] - 4.0 * process * 0.8).abs() < 1e-9, "{without:?}");
+    assert!(with_water[plants.index()] > without[plants.index()], "water in hand never makes the nutrients worth less");
 }
 
 #[test]

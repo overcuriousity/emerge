@@ -191,32 +191,39 @@ pub fn potential_tiers_with(holdings: &[Qty], obs: &Observation, beliefs: Option
         for (p, per_unit) in &r.partners {
             usable = usable.min(holdings[p.index()].as_f64() / per_unit);
         }
-        let at = match tiers.binary_search_by_key(&r.steps, |(steps, _)| *steps) {
-            Ok(at) => at,
-            Err(at) => {
-                tiers.insert(at, (r.steps, vec![0.0; units.len()]));
-                at
+        // What the partners in hand do not cover still counts, a step further off for every
+        // partner that would have to be fetched: as all of it would with none of them in hand.
+        // (Leaving it out made an agent judge itself worse off for holding a little of a partner
+        // than for holding none.)
+        let rest = held.as_f64() - usable;
+        for (steps, amount) in [(r.steps, usable), (r.steps + r.partners.len() as u32, rest)] {
+            if amount <= 0.0 {
+                continue;
             }
-        };
-        tiers[at].1[r.to.index()] += usable * r.ratio;
+            let at = match tiers.binary_search_by_key(&steps, |(steps, _)| *steps) {
+                Ok(at) => at,
+                Err(at) => {
+                    tiers.insert(at, (steps, vec![0.0; units.len()]));
+                    at
+                }
+            };
+            tiers[at].1[r.to.index()] += amount * r.ratio;
+        }
     }
     (units, tiers)
 }
 
-/// The needs as they would be if these units were used now on top of `from`, with the pressure
-/// that using everything so far builds.
-fn if_used(needs: &[f64], from: &[f64], units: &[f64], cat: &Catalogue) -> Vec<f64> {
+/// The needs as they would be if these units were used now on top of `from`. What is in hand is
+/// worth what it could do, and it need not be used: the pressure that eating and drinking build
+/// is counted when something is eaten or drunk, not against holding it. (Counted here, it made
+/// an agent that needed no toilet yet judge itself worse off for every unit of water or food it
+/// held beyond the first.)
+fn if_used(_needs: &[f64], from: &[f64], units: &[f64], cat: &Catalogue) -> Vec<f64> {
     let mut after = from.to_vec();
     for (good, held) in cat.goods.iter().zip(units) {
         for (need, fill) in &good.effects {
             let f = &mut after[need.index()];
             *f = (*f + fill * held).min(1.0);
-        }
-    }
-    for (p, def) in cat.needs.iter().enumerate() {
-        if def.kind == crate::data::NeedKind::Pressure {
-            let fed: f64 = def.fed_by.iter().map(|n| (after[n.index()] - needs[n.index()]).max(0.0)).sum();
-            after[p] = (needs[p] - fed * def.pressure_per_fill).clamp(0.0, 1.0);
         }
     }
     after
