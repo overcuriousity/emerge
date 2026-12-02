@@ -122,6 +122,7 @@ dependencies = [
  "clap",
  "colony-core",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

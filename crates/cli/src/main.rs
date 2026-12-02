@@ -29,6 +29,35 @@ enum Command {
     Map(MapArgs),
     /// Print the report (labels, exchange, verdict) for an event file.
     Report(ReportArgs),
+    /// Run many seeds and settings side by side and print how each came out.
+    Sweep(SweepArgs),
+}
+
+#[derive(clap::Args)]
+struct SweepArgs {
+    #[arg(long)]
+    scenario: PathBuf,
+    #[arg(long, default_value = "data/settings.toml")]
+    settings: PathBuf,
+    /// The catalogue; by default the one the scenario names, else data/catalogue.toml.
+    #[arg(long)]
+    catalogue: Option<PathBuf>,
+    #[arg(long, default_value = "data/thresholds.toml")]
+    thresholds: PathBuf,
+    #[arg(long)]
+    days: u64,
+    /// The seeds to run, as FIRST-LAST or one number.
+    #[arg(long)]
+    seeds: String,
+    /// A setting and the values to try, as key=v1,v2,... May be given several times: every combination is run.
+    #[arg(long = "set")]
+    sets: Vec<String>,
+    /// How many runs at a time; by default as many as the machine has cores.
+    #[arg(long)]
+    jobs: Option<usize>,
+    /// Write one JSON object per run here instead of to the screen.
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -387,12 +416,150 @@ fn print_summary(sim: &Simulation, sum: &Summary, args: &RunArgs, from: Minutes,
     }
 }
 
+/// Feeds the census and the fingerprint, and keeps nothing else.
+struct Tally {
+    census: Census,
+    hash: colony_core::HashSink,
+}
+
+impl Sink for Tally {
+    fn event(&mut self, e: &Event) {
+        self.census.event(e);
+        self.hash.event(e);
+    }
+    fn decision(&mut self, _: &DecisionRecord) {}
+}
+
+/// One run of a sweep: the settings changed, the seed, and what came of it.
+struct SweepRun {
+    changed: Vec<(String, String)>,
+    seed: u64,
+}
+
+fn seeds_of(text: &str) -> Result<Vec<u64>, String> {
+    let bad = || format!("--seeds wants FIRST-LAST or one number, not {text:?}");
+    let (first, last) = match text.split_once('-') {
+        Some((a, b)) => (a.trim().parse::<u64>().map_err(|_| bad())?, b.trim().parse::<u64>().map_err(|_| bad())?),
+        None => {
+            let one = text.trim().parse::<u64>().map_err(|_| bad())?;
+            (one, one)
+        }
+    };
+    if first > last { Err(bad()) } else { Ok((first..=last).collect()) }
+}
+
+/// The settings text with some entries replaced. A key the settings do not have is refused.
+fn settings_with(base: &toml::Table, changed: &[(String, String)]) -> Result<String, String> {
+    let mut table = base.clone();
+    for (key, value) in changed {
+        if !table.contains_key(key) {
+            return Err(format!("the settings have no key {key:?}"));
+        }
+        let parsed: toml::Table = toml::from_str(&format!("x = {value}")).map_err(|e| format!("{key}={value} is not a value: {e}"))?;
+        table.insert(key.clone(), parsed["x"].clone());
+    }
+    toml::to_string(&table).map_err(|e| e.to_string())
+}
+
+fn sweep_one(run: &SweepRun, args: &SweepArgs, base: &toml::Table, limits: &Thresholds) -> serde_json::Value {
+    let clock = Instant::now();
+    let changed: serde_json::Map<String, serde_json::Value> = run.changed.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
+    let result = (|| -> Result<(colony_core::Report, u64), String> {
+        let settings = parse_settings(&settings_with(base, &run.changed)?).map_err(|e| e.to_string())?;
+        let (catalogue, scenario) = load_scenario(&args.scenario, &args.catalogue)?;
+        let mut sim = Simulation::new(settings, catalogue, &scenario, run.seed, BrainKind::Readable);
+        let mut census = Census::new(&sim.world.catalogue, sim.world.agents.len() as u32);
+        for agent in &sim.world.agents {
+            for (g, qty) in agent.holdings.iter().enumerate() {
+                census.start_with(agent.id, colony_core::GoodId(g as u16), *qty);
+            }
+        }
+        let mut tally = Tally { census, hash: Default::default() };
+        // Conservation is checked every simulated year and at the end.
+        let mut day = 0;
+        while day < args.days {
+            day = (day + 365).min(args.days);
+            sim.run_until(Minutes(day.saturating_mul(DAY)), &mut tally);
+            sim.world.check_conservation().map_err(|e| format!("goods are not conserved on day {day}: {e}"))?;
+        }
+        Ok((tally.census.report(sim.world.now, limits), tally.hash.hash))
+    })();
+    let seconds = (clock.elapsed().as_secs_f64() * 100.0).round() / 100.0;
+    match result {
+        Ok((report, hash)) => serde_json::json!({ "set": changed, "seed": run.seed, "report": report, "hash": format!("{hash:016x}"), "seconds": seconds, "error": null }),
+        Err(error) => serde_json::json!({ "set": changed, "seed": run.seed, "report": null, "hash": null, "seconds": null, "error": error }),
+    }
+}
+
+fn sweep(args: &SweepArgs) -> Result<(), String> {
+    let seeds = seeds_of(&args.seeds)?;
+    let base: toml::Table = toml::from_str(&read(&args.settings)?).map_err(|e| format!("{} ({})", e, args.settings.display()))?;
+    let limits = thresholds(&args.thresholds)?;
+    load_scenario(&args.scenario, &args.catalogue)?;
+    // Every combination of the values given, the first setting varying slowest.
+    let mut combos: Vec<Vec<(String, String)>> = vec![Vec::new()];
+    for set in &args.sets {
+        let (key, values) = set.split_once('=').ok_or_else(|| format!("--set wants key=v1,v2,..., not {set:?}"))?;
+        if !base.contains_key(key.trim()) {
+            return Err(format!("the settings have no key {:?}", key.trim()));
+        }
+        let values: Vec<&str> = values.split(',').map(str::trim).filter(|v| !v.is_empty()).collect();
+        if values.is_empty() {
+            return Err(format!("--set {set:?} names no value"));
+        }
+        combos = combos.iter().flat_map(|c| values.iter().map(move |v| [c.clone(), vec![(key.trim().to_string(), v.to_string())]].concat())).collect();
+    }
+    let runs: Vec<SweepRun> = combos.iter().flat_map(|c| seeds.iter().map(move |seed| SweepRun { changed: c.clone(), seed: *seed })).collect();
+
+    let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get())).clamp(1, runs.len().max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<serde_json::Value>>> = runs.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let Some(run) = runs.get(i) else { break };
+                    let line = sweep_one(run, args, &base, &limits);
+                    *results[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
+                }
+            });
+        }
+    });
+    let lines: Vec<serde_json::Value> = results.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap_or(serde_json::Value::Null)).collect();
+
+    let mut out: Box<dyn Write> = match &args.out {
+        Some(path) => Box::new(BufWriter::new(File::create(path).map_err(|e| format!("cannot write {}: {e}", path.display()))?)),
+        None => Box::new(std::io::stdout()),
+    };
+    for line in &lines {
+        writeln!(out, "{line}").map_err(|e| format!("writing output failed: {e}"))?;
+    }
+    out.flush().map_err(|e| format!("writing output failed: {e}"))?;
+
+    // How many seeds said yes to each point, per combination of settings.
+    let mut table = String::from("settings | runs | failed | roles | money | population | all three\n");
+    for (c, combo) in combos.iter().enumerate() {
+        let mine = &lines[c * seeds.len()..(c + 1) * seeds.len()];
+        let said = |point: &str| mine.iter().filter(|l| l["report"]["verdict"][point] == true).count();
+        let all = mine.iter().filter(|l| ["roles", "money", "population"].iter().all(|p| l["report"]["verdict"][*p] == true)).count();
+        let failed = mine.iter().filter(|l| !l["error"].is_null()).count();
+        let name = if combo.is_empty() { "as shipped".to_string() } else { combo.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ") };
+        table += &format!("{name} | {} | {failed} | {} | {} | {} | {all}\n", mine.len(), said("roles"), said("money"), said("population"));
+    }
+    // The table goes to the screen when the lines went to a file, and to the error stream otherwise,
+    // so that the lines alone can be piped on.
+    if args.out.is_some() { print!("{table}") } else { eprint!("{table}") }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Run(args) => run(&args),
         Command::Story(args) => story(&args),
         Command::Map(args) => map(&args),
         Command::Report(args) => report(&args),
+        Command::Sweep(args) => sweep(&args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
