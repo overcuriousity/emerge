@@ -57,6 +57,14 @@ impl ReadableBrain {
     pub fn absorb(&mut self, obs: &Observation) {
         let me = obs.agent;
         let s = self.settings().clone();
+        self.absorb_facts(obs, me, &s);
+        // Then how it feels: if it is hurt, what was done before is held against those acts.
+        let cat = self.catalogue().clone();
+        self.suspicion.feel(obs, &cat, &s);
+    }
+
+    fn absorb_facts(&mut self, obs: &Observation, me: AgentId, s: &Settings) {
+        let s = s.clone();
         for fact in obs.facts.iter() {
             if self.absorbed.contains(&fact.id) {
                 continue;
@@ -74,6 +82,14 @@ impl ReadableBrain {
                     if *actor == me {
                         continue;
                     }
+                    // A kind of act that hurt has followed before costs the one seen doing it some
+                    // trust; and it is met with once more, for the next time something goes wrong.
+                    let kind = crate::brain::suspicion::ActKind::of(action, &self.object_kinds);
+                    let suspect = self.suspicion.get(kind, &s);
+                    if suspect > 0.0 && s.trust_suspect > 0.0 {
+                        self.trust.shift(*actor, -s.trust_suspect * suspect * weight(true), &s);
+                    }
+                    self.suspicion.met(fact.at, kind, *actor, weight(true), &s);
                     if let (Action::Attack { target }, Outcome::Done) = (action, outcome) {
                         self.trust.shift(*actor, -s.trust_attacked * weight(*target == me), &s);
                     }
@@ -267,6 +283,14 @@ fn chance_noticed(obs: &Observation, s: &Settings) -> f64 {
 /// costs, less what it gains from hurting someone it holds a grudge against. Nothing here says
 /// what such a step is called.
 pub fn harm_cost(b: &ReadableBrain, state: &Observation, step: &Action) -> f64 {
+    let s = b.settings();
+    // What it has come to suspect of this kind of act counts against doing it.
+    let suspect = if s.suspicion_cost > 0.0 { s.suspicion_cost * b.suspicion.get(crate::brain::suspicion::ActKind::of(step, &b.object_kinds), s) } else { 0.0 };
+    suspect + harm_from_others(b, state, step)
+}
+
+/// What a step would cost through other people: scruples, and the fear of what follows.
+fn harm_from_others(b: &ReadableBrain, state: &Observation, step: &Action) -> f64 {
     let s = b.settings();
     let fear = s.retaliation_prior * (s.risk_caution_base - state.traits.risk_appetite);
     if let Action::Attack { target } = step {

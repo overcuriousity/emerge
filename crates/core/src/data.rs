@@ -134,6 +134,14 @@ pub struct Settings {
     pub trust_broke: f64,
     pub trust_took: f64,
     pub trust_attacked: f64,
+    /// How many days back an agent looks, when it is hurt, for what was done before. 0: it links nothing.
+    pub suspicion_days: f64,
+    /// Meetings with a kind of act without hurt that are counted in before any was seen.
+    pub suspicion_prior: f64,
+    /// What doing a wholly suspect act costs the doer in its own eyes.
+    pub suspicion_cost: f64,
+    /// How much trust is lost in someone seen doing a wholly suspect act.
+    pub trust_suspect: f64,
     pub hearsay_share: f64,
     pub belief_learning: f64,
     pub offers_considered_per_depth: usize,
@@ -220,6 +228,10 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("trust_broke", s.trust_broke),
         ("trust_took", s.trust_took),
         ("trust_attacked", s.trust_attacked),
+        ("suspicion_days", s.suspicion_days),
+        ("suspicion_prior", s.suspicion_prior),
+        ("suspicion_cost", s.suspicion_cost),
+        ("trust_suspect", s.trust_suspect),
         ("hearsay_share", s.hearsay_share),
         ("belief_learning", s.belief_learning),
         ("partners_per_eq", s.partners_per_eq),

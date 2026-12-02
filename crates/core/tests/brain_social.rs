@@ -904,3 +904,117 @@ fn what_is_expected_to_hurt_badly_is_not_tried() {
     assert!(trials(0.5, 1.0, 1.0) < trials(0.0, 1.0, 1.0));
     assert!(trials(5.0, 1.0, 1.0) > 0);
 }
+
+// --- Consequences that come later (the owner's ruling of Dec 2) ---
+
+/// An observation of agent 2 at `at` that holds these facts.
+fn at_with(w: &World, at: u64, facts: Vec<Fact>) -> Observation {
+    let mut o = observe(w, AgentId(2));
+    o.now = Minutes(at);
+    o.facts = std::sync::Arc::new(facts);
+    o
+}
+
+fn saw(id: u32, at: u64, actor: u32, action: Action) -> Fact {
+    Fact { id: FactId(id), at: Minutes(at), source: FactSource::Saw, detail: true, what: What::Did { actor: AgentId(actor), action, outcome: Outcome::Done, owner: None } }
+}
+
+fn suspecting(edit: impl FnOnce(&mut Settings)) -> (World, ReadableBrain) {
+    let w = build_social_with(1, BrainKind::Random, |_, _, s| {
+        s.suspicion_days = 2.0;
+        s.suspicion_cost = 2.0;
+        s.trust_suspect = 0.2;
+        s.experiment_base = 0.0;
+        s.experiment_urgency_gain = 0.0;
+        edit(s);
+    })
+    .world;
+    let b = ReadableBrain::new(&w.catalogue, &w.settings);
+    (w, b)
+}
+
+#[test]
+fn an_act_that_hurt_followed_becomes_suspect() {
+    use colony_core::brain::social::harm_cost;
+    use colony_core::brain::suspicion::ActKind;
+    let (w, mut b) = suspecting(|_| {});
+    let s = w.settings.clone();
+    let hydro = object_of(&w, "hydroponics");
+    let off = Action::Operate { switch: Switch::Object(hydro), on: false };
+    let on = Action::Operate { switch: Switch::Object(hydro), on: true };
+    let mut rng = SimRng::seed_from_u64(1);
+
+    // Agent 1 is seen switching the thing off; an hour later the grid goes down.
+    let o1 = at_with(&w, 100, vec![saw(1, 90, 1, off)]);
+    b.decide(&o1, &options(&o1, &w.catalogue, &s), &mut rng);
+    let kind = ActKind::of(&off, &b.object_kinds);
+    assert_eq!(b.suspicion.get(kind, &s), 0.0, "nothing has gone wrong yet");
+    assert_eq!(harm_cost(&b, &o1, &off), 0.0);
+    let mut o2 = at_with(&w, 160, vec![saw(1, 90, 1, off)]);
+    o2.grid_up = false;
+    b.decide(&o2, &options(&o2, &w.catalogue, &s), &mut rng);
+    // Met once, hurt followed once, one meeting without hurt counted in beforehand: a half.
+    assert!(near(b.suspicion.get(kind, &s), 0.5), "{}", b.suspicion.get(kind, &s));
+    assert!(near(harm_cost(&b, &o2, &off), 1.0), "doing it oneself now costs: {}", harm_cost(&b, &o2, &off));
+    assert_eq!(harm_cost(&b, &o2, &on), 0.0, "switching it on is another kind of act");
+
+    // Someone else seen doing the same loses trust; the first, seen before anything had gone wrong, did not.
+    let before = (b.trust.get(AgentId(1), &s), b.trust.get(AgentId(3), &s));
+    let o3 = at_with(&w, 200, vec![saw(1, 90, 1, off), saw(2, 190, 3, off)]);
+    b.decide(&o3, &options(&o3, &w.catalogue, &s), &mut rng);
+    assert_eq!(b.trust.get(AgentId(1), &s), before.0);
+    assert!(near(b.trust.get(AgentId(3), &s), before.1 - 0.2 * 0.5), "{}", b.trust.get(AgentId(3), &s));
+
+    // The same hurt is not counted again while it lasts, and what is older than the look back is let go.
+    let again = b.suspicion.get(kind, &s);
+    let mut o4 = at_with(&w, 5 * DAY, vec![]);
+    o4.grid_up = false;
+    b.decide(&o4, &options(&o4, &w.catalogue, &s), &mut rng);
+    assert!(b.suspicion.get(kind, &s) <= again);
+    assert!(b.suspicion.recent.is_empty());
+}
+
+#[test]
+fn an_act_met_often_without_hurt_is_cleared_and_one_s_own_acts_count() {
+    use colony_core::brain::suspicion::ActKind;
+    let (w, mut b) = suspecting(|_| {});
+    let s = w.settings.clone();
+    let water = good(&w.catalogue, "water");
+    let hydro = object_of(&w, "hydroponics");
+    let drink = Action::Consume { good: water };
+    let off = Action::Operate { switch: Switch::Object(hydro), on: false };
+    let mut rng = SimRng::seed_from_u64(1);
+    // Twenty days of people drinking; on the last, the thing is switched off and health is lost.
+    let mut facts = Vec::new();
+    for day in 0..20u64 {
+        facts.push(saw(day as u32, day * DAY + 10, 1, drink));
+        let o = at_with(&w, day * DAY + 20, facts.clone());
+        b.decide(&o, &options(&o, &w.catalogue, &s), &mut rng);
+    }
+    // Its own act, learnt of through what it did.
+    let start = at_with(&w, 20 * DAY, facts.clone());
+    let mut end = start.clone();
+    end.now = Minutes(20 * DAY + 5);
+    b.feedback_steps(&[start, end.clone()], &[off], true);
+    let mut hurt = at_with(&w, 20 * DAY + 30, facts.clone());
+    hurt.health = 0.8;
+    b.decide(&hurt, &options(&hurt, &w.catalogue, &s), &mut rng);
+    let (of_drinking, of_switching) = (b.suspicion.get(ActKind::of(&drink, &b.object_kinds), &s), b.suspicion.get(ActKind::of(&off, &b.object_kinds), &s));
+    assert!(of_switching >= 0.5, "{of_switching}");
+    assert!(of_drinking < 0.1, "met twenty times, hurt followed once: {of_drinking}");
+}
+
+#[test]
+fn with_no_looking_back_nothing_is_linked() {
+    let (w, mut b) = suspecting(|s| s.suspicion_days = 0.0);
+    let s = w.settings.clone();
+    let hydro = object_of(&w, "hydroponics");
+    let off = Action::Operate { switch: Switch::Object(hydro), on: false };
+    let mut rng = SimRng::seed_from_u64(1);
+    let o1 = at_with(&w, 100, vec![saw(1, 90, 1, off)]);
+    b.decide(&o1, &options(&o1, &w.catalogue, &s), &mut rng);
+    let mut o2 = at_with(&w, 160, vec![saw(1, 90, 1, off)]);
+    o2.grid_up = false;
+    b.decide(&o2, &options(&o2, &w.catalogue, &s), &mut rng);
+    assert_eq!(b.suspicion, Default::default());
+}

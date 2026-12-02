@@ -6,6 +6,7 @@
 pub mod model;
 pub mod readable;
 pub mod social;
+pub mod suspicion;
 pub mod valuation;
 
 pub use model::{forecast, options};

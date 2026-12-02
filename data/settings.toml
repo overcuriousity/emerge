@@ -168,6 +168,14 @@ trust_kept = 0.1
 trust_broke = 0.3
 trust_took = 0.3
 trust_attacked = 0.6
+# When it is hurt (health lost, the air thinner, the grid gone down) an agent looks so many days back
+# and holds every kind of act it saw, did or was told of in that time a little more suspect. 0: never.
+suspicion_days = 2.0
+# Meetings with a kind of act that passed without hurt, counted in before any was seen.
+suspicion_prior = 1.0
+# What doing a wholly suspect act costs the doer in its own eyes, and the trust lost in one seen doing it.
+suspicion_cost = 2.0
+trust_suspect = 0.2
 hearsay_share = 0.3
 # How far one deal moves a believed ratio or the acceptability of a good.
 belief_learning = 0.2

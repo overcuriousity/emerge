@@ -465,6 +465,9 @@ pub struct ReadableBrain {
     /// Its agreements that are running, for looking at what they bring.
     #[serde(default)]
     pub open_deals: Vec<crate::brain::social::OpenDeal>,
+    /// What it has come to suspect of the kinds of act that came before it was hurt.
+    #[serde(default)]
+    pub suspicion: crate::brain::suspicion::Suspicion,
     catalogue: Catalogue,
     settings: Settings,
 }
@@ -487,6 +490,7 @@ impl ReadableBrain {
             ask_share: s.ask_share_start,
             accepted: Vec::new(),
             open_deals: Vec::new(),
+            suspicion: Default::default(),
             catalogue: cat.clone(),
             settings: s.clone(),
         }
@@ -662,6 +666,14 @@ impl ReadableBrain {
 }
 
 impl ReadableBrain {
+    /// What it did itself is met with like anything it saw.
+    fn note_own(&mut self, done: &[Action], at: Minutes, me: crate::units::AgentId) {
+        for action in done {
+            let kind = crate::brain::suspicion::ActKind::of(action, &self.object_kinds);
+            self.suspicion.met(at, kind, me, 1.0, &self.settings);
+        }
+    }
+
     fn decide_now(&mut self, obs: &Observation, candidates: &[Action], rng: &mut SimRng) -> Choice {
         // A routine naming an object out of sight is moved to the nearest one of its kind in view.
         self.learn_objects(obs);
@@ -774,12 +786,16 @@ impl Brain for ReadableBrain {
     }
 
     fn feedback(&mut self, before: &Observation, after: &Observation, done: &[Action], completed: bool) {
+        self.note_own(done, after.now, after.agent);
         let rate = rate_along_with(&[before.clone(), after.clone()], Some(&self.beliefs), &self.catalogue, &self.settings);
         self.learn(rate, done, completed);
     }
 
     /// Learns from the states before each step and after the last, each step measured on its own.
     fn feedback_steps(&mut self, states: &[Observation], done: &[Action], completed: bool) {
+        if let Some(last) = states.last() {
+            self.note_own(done, last.now, last.agent);
+        }
         let rate = rate_along_with(states, Some(&self.beliefs), &self.catalogue, &self.settings);
         self.learn(rate, done, completed);
     }
