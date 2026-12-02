@@ -323,6 +323,44 @@ fn pass_time(out: &mut Observation, needs: &mut Needs, from: Minutes, cat: &Cata
     }
 }
 
+/// What a machine, as seen, gives to the grid and asks of it: (supply, demand). Nothing unless it
+/// wants to run, as the world decides it: switched on, its room connected, not worn out, with
+/// what its next process takes and room for what it makes.
+fn grid_load_of(view: &ObjectView, def: &ObjectTypeDef, air: &[Qty]) -> (f64, f64) {
+    if def.processes.is_empty() || !view.on || !view.powered || view.condition <= crate::infrastructure::WORN {
+        return (0.0, 0.0);
+    }
+    let p = &def.processes[view.next_process % def.processes.len()];
+    let has_inputs = p.inputs.iter().all(|(g, q)| if def.draws_from_air.contains(g) { air.get(g.index()).is_none_or(|there| *there >= *q) } else { view.inputs[g.index()] >= *q });
+    let has_room = p.outputs.iter().all(|(g, q)| def.vents_to_air.contains(g) || view.outputs[g.index()].saturating_add(*q) <= def.output_cap);
+    if !has_inputs || !has_room {
+        (0.0, 0.0)
+    } else if p.power < 0.0 {
+        (-p.power * view.condition, 0.0)
+    } else {
+        (0.0, p.power)
+    }
+}
+
+/// The grid after machines changed what they give and ask: up while what is asked is not more
+/// than what is given, as in the world. If that changes, every machine in view is first brought
+/// up to date under the grid as it was.
+fn regrid(out: &mut Observation, before: (f64, f64), after: (f64, f64), cat: &Catalogue) {
+    out.grid_supply = (out.grid_supply - before.0 + after.0).max(0.0);
+    out.grid_demand = (out.grid_demand - before.1 + after.1).max(0.0);
+    let up = out.grid_demand <= out.grid_supply;
+    if up != out.grid_up {
+        let (now, was) = (out.now, out.grid_up);
+        for view in out.objects.iter_mut() {
+            let def = &cat.objects[view.kind.index()];
+            if would_produce(view, def, now) || would_leak(view, cat, now) {
+                settle(Arc::make_mut(view), def, cat, now, was, None);
+            }
+        }
+        out.grid_up = up;
+    }
+}
+
 /// The expected observation after doing `action`: walk to its place first, if it has one; clock
 /// moved on, needs drained or rested, holdings, objects in view and the floor changed by the
 /// expected result, machines in view producing, reserves recomputed.
@@ -489,9 +527,14 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
             }
         }
         Action::Operate { switch: crate::infrastructure::Switch::Object(_), on } => {
-            // The view was brought up to date above; from here on it runs or stands still.
+            // The view was brought up to date above; from here on it runs or stands still, and
+            // what it gave to or asked of the grid changes with it.
             if let Some(v) = place {
+                let def = &cat.objects[out.objects[v].kind.index()];
+                let before = grid_load_of(&out.objects[v], def, &out.air);
                 Arc::make_mut(&mut out.objects[v]).on = on;
+                let after = grid_load_of(&out.objects[v], def, &out.air);
+                regrid(&mut out, before, after, cat);
             }
         }
         Action::Operate { switch: crate::infrastructure::Switch::Room(room), on } => {
@@ -499,12 +542,19 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 out.room_powered = on;
             }
             let (now, grid_up) = (out.now, out.grid_up);
-            for view in out.objects.iter_mut().filter(|v| v.room == Some(room) && v.powered != on) {
+            let (mut before, mut after) = ((0.0, 0.0), (0.0, 0.0));
+            let Observation { objects, air, .. } = &mut out;
+            for view in objects.iter_mut().filter(|v| v.room == Some(room) && v.powered != on) {
                 let def = &cat.objects[view.kind.index()];
                 let view = Arc::make_mut(view);
                 settle(view, def, cat, now, grid_up, None);
+                let was = grid_load_of(view, def, air);
                 view.powered = on;
+                let is = grid_load_of(view, def, air);
+                before = (before.0 + was.0, before.1 + was.1);
+                after = (after.0 + is.0, after.1 + is.1);
             }
+            regrid(&mut out, before, after, cat);
         }
         Action::Give { to, good, qty } => {
             // What is given is gone from one's hands, one's own first, and the other carries it.

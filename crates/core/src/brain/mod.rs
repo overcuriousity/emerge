@@ -112,6 +112,11 @@ pub struct Observation {
     pub floor: Vec<Qty>,
     #[serde(default)]
     pub grid_up: bool,
+    /// What the grid is supplied with and asked for, as a meter on the wall would show.
+    #[serde(default)]
+    pub grid_supply: f64,
+    #[serde(default)]
+    pub grid_demand: f64,
     /// What the station's shared air holds, per good, and how many breathe it.
     #[serde(default)]
     pub air: Vec<Qty>,
@@ -234,6 +239,8 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         objects,
         floor,
         grid_up: w.grid_up,
+        grid_supply: w.grid_supply,
+        grid_demand: w.grid_demand,
         air: w.air.clone(),
         living: w.agents.iter().filter(|a| a.alive).count() as u32,
         room_owner: agent.room.and_then(|r| w.station.rooms[r.index()].owner),

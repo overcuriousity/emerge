@@ -147,6 +147,11 @@ pub struct World {
     /// Whether the power grid is up.
     #[serde(default)]
     pub grid_up: bool,
+    /// What the machines that want to run supply to the grid and ask of it, as last worked out.
+    #[serde(default)]
+    pub grid_supply: f64,
+    #[serde(default)]
+    pub grid_demand: f64,
     /// The moment the infrastructure was last brought up to date.
     #[serde(default)]
     pub last_tick: Minutes,
@@ -246,12 +251,13 @@ impl World {
         }
 
         let breath_remainder = vec![0; catalogue.needs.len()];
-        let mut w = World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, last_tick: Minutes(0), breath_remainder, lots: Vec::new(), next_fact: 0, agreements: Vec::new(), in_force: Vec::new() };
+        let mut w = World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, grid_supply: 0.0, grid_demand: 0.0, last_tick: Minutes(0), breath_remainder, lots: Vec::new(), next_fact: 0, agreements: Vec::new(), in_force: Vec::new() };
         w.start_agreements(scenario);
         // Whose everything is at the start: what one holds is one's own, what an object holds is
         // its owner's, the air is nobody's.
         w.adopt_totals();
         w.refresh_ambient();
+        (w.grid_supply, w.grid_demand) = crate::infrastructure::grid_load(&w);
         w
     }
 

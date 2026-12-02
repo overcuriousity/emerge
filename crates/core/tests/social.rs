@@ -116,6 +116,57 @@ fn the_forecast_of_a_room_switch_matches_the_world() {
     assert!(!after.objects.iter().find(|v| v.id == hydro).unwrap().powered);
 }
 
+/// The social fixture with a panel and an air machine that draws power, in the bottom room.
+fn with_a_grid(cat: &mut Catalogue, sc: &mut Scenario, _: &mut Settings) {
+    let (panel, machine) = (cat.object("panel").unwrap(), cat.object("electrolyser").unwrap());
+    cat.objects[machine.index()].processes[0].power = 1.0;
+    sc.objects.push(ObjectPlacement { kind: panel, pos: at(2, 5), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+    sc.objects.push(ObjectPlacement { kind: machine, pos: at(3, 5), owner: None, on: true, inputs: amounts(cat, &[("water", 4.0)]), outputs: vec![], stored: vec![] });
+}
+
+/// What the world does through an action the forecast does too: a supply switched off takes the
+/// grid down, and switched on again brings it back, with everything that then runs.
+#[test]
+fn the_forecast_of_switching_a_supply_matches_the_world() {
+    let mut sim = social_with_plans(&[], with_a_grid);
+    let (cat, s) = (sim.world.catalogue.clone(), sim.world.settings.clone());
+    let (panel, machine) = (object_of(&sim.world, "panel"), object_of(&sim.world, "electrolyser"));
+    let oxygen = good(&cat, "oxygen");
+    let water = good(&cat, "water");
+    let off = Action::Operate { switch: Switch::Object(panel), on: false };
+    let on = Action::Operate { switch: Switch::Object(panel), on: true };
+
+    // Off: the forecast expects the grid down, and the machine to stand still.
+    let before = observe(&sim.world, A2);
+    assert!(before.grid_up);
+    let f = forecast(&before, &off, &cat, &s);
+    assert!(!f.grid_up, "supply {} demand {}", f.grid_supply, f.grid_demand);
+    let idle = forecast(&f, &Action::Rest { minutes: 480 }, &cat, &s);
+    assert_eq!(settled(&idle, &cat).iter().find(|v| v.id == machine).unwrap().inputs[water.index()], Qty::units(4), "nothing runs without power");
+    scripted(&mut sim, 2, vec![off]);
+    let mut v = VecSink::default();
+    sim.run_until(Minutes(60), &mut v);
+    assert!(!sim.world.grid_up);
+    assert!(v.events.iter().any(|e| matches!(e.kind, EventKind::Infra(InfraEvent::GridDown { .. }))));
+    assert_eq!(sim.world.objects[machine.index()].inputs[water.index()], Qty::units(4));
+
+    // On again: the forecast expects the grid back and the machine to make what the world then makes.
+    let down = observe(&sim.world, A2);
+    assert!(!down.grid_up);
+    let f = forecast(&down, &on, &cat, &s);
+    assert!(f.grid_up, "supply {} demand {}", f.grid_supply, f.grid_demand);
+    let expected = forecast(&f, &Action::Rest { minutes: 480 }, &cat, &s);
+    let left_off = forecast(&down, &Action::Rest { minutes: 480 }, &cat, &s);
+    assert!(expected.air[oxygen.index()].as_f64() > left_off.air[oxygen.index()].as_f64() + 1.9, "four runs make two oxygen: {:?} against {:?}", expected.air[oxygen.index()], left_off.air[oxygen.index()]);
+    scripted(&mut sim, 2, vec![on]);
+    let start = sim.world.now.0;
+    sim.run_until(Minutes(start + (expected.now.0 - down.now.0)), &mut v);
+    assert!(sim.world.grid_up);
+    assert_eq!(sim.world.objects[machine.index()].inputs[water.index()], Qty::ZERO);
+    let (world, forecast_air) = (sim.world.air[oxygen.index()].as_f64(), expected.air[oxygen.index()].as_f64());
+    assert!((world - forecast_air).abs() < 0.05, "world {world}, forecast {forecast_air}");
+}
+
 // ---------------------------------------------------------------- Task 4
 
 const WAIT: Action = Action::Wait { minutes: 30 };

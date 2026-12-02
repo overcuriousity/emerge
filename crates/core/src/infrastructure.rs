@@ -35,7 +35,7 @@ pub enum Switch {
 }
 
 /// Below this condition an object counts as worn out. A numerical guard against rounding, not a tuning value.
-const WORN: f64 = 1e-9;
+pub(crate) const WORN: f64 = 1e-9;
 
 /// Why the object cannot run its next process now, apart from the grid; none if it could.
 fn blocked(w: &World, i: usize) -> Option<Stop> {
@@ -101,6 +101,22 @@ fn complete_run(w: &mut World, i: usize, rng: &mut SimRng) {
     o.next_process = (o.next_process + 1) % processes;
 }
 
+/// What the machines that want to run supply to the grid and ask of it, as the tick works it out.
+pub fn grid_load(w: &World) -> (f64, f64) {
+    let (mut supply, mut demand) = (0.0, 0.0);
+    for i in 0..w.objects.len() {
+        if blocked(w, i).is_none() && !w.catalogue.objects[w.objects[i].kind.index()].processes.is_empty() {
+            let p = power_of(w, i);
+            if p < 0.0 {
+                supply += -p * w.objects[i].condition;
+            } else {
+                demand += p;
+            }
+        }
+    }
+    (supply, demand)
+}
+
 /// Advances every object, the grid and the air from the last tick to `now`. Called by the run loop.
 pub fn tick(w: &mut World, now: Minutes, rng: &mut SimRng) -> Vec<InfraEvent> {
     let mut events = Vec::new();
@@ -129,6 +145,7 @@ pub fn tick(w: &mut World, now: Minutes, rng: &mut SimRng) -> Vec<InfraEvent> {
             demand += p;
         }
     }
+    (w.grid_supply, w.grid_demand) = (supply, demand);
     let up = demand <= supply;
     if up != w.grid_up {
         events.push(if up { InfraEvent::GridUp } else { InfraEvent::GridDown { demand, supply } });
