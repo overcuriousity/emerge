@@ -64,6 +64,9 @@ pub struct Settings {
     /// Whether an error of estimate can only misjudge how much, never whether: a loss is not taken
     /// for a gain. Off, an error beyond the whole estimate turns its sign, as in stages 1 and 2.
     pub noise_keeps_sign: bool,
+    /// Whether, with no room left to carry, the search looks at setting one thing down and picking
+    /// another up as one move. Off as in stages 1 and 2.
+    pub swap_when_full: bool,
     pub risk_caution_base: f64,
     pub held_value_share: f64,
     pub trait_mean: f64,

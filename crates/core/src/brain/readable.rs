@@ -189,7 +189,9 @@ pub fn search_with(obs: &Observation, candidates: &[Action], cat: &Catalogue, s:
         // What idling from this state for so many minutes would leave: the same for every step of
         // that length, so worked out once. (Speed only; the numbers are those of `step_gain`.)
         let mut idle: Vec<(u64, f64)> = Vec::new();
-        for step in steps.iter().filter(|a| !matches!(a, Action::Wait { .. })) {
+        // One step from a state: where it leads and what it gains over idling as long, or none
+        // for a step that is waiting by another name.
+        let mut judge = |state: &Observation, step: &Action, idle: &mut Vec<(u64, f64)>| -> Option<(Observation, f64)> {
             let next = forecast(state, step, cat, s);
             let minutes = next.now.0.saturating_sub(state.now.0);
             let baseline = match idle.iter().find(|(m, _)| *m == minutes) {
@@ -204,16 +206,37 @@ pub fn search_with(obs: &Observation, candidates: &[Action], cat: &Catalogue, s:
             // A step that leaves exactly what idling would is waiting by another name, and waiting
             // is not searched: idling first makes whatever follows score better, for nothing.
             if s.worth_doing_rate > 0.0 && step_gain == 0.0 && minutes > 0 && extra_cost(state, step) == 0.0 && next == forecast(state, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s) {
-                continue;
+                return None;
             }
-            let gain = gain_so_far + step_gain;
-            let minutes = next.now.0.saturating_sub(obs.now.0);
+            Some((next, step_gain))
+        };
+        let mut push = |actions: Vec<Action>, state: Observation, gain: f64, rng: &mut SimRng, out: &mut Vec<Node>| {
+            let minutes = state.now.0.saturating_sub(obs.now.0);
             // The error misjudges how much, never whether: it cannot make a loss look like a gain.
             let rate = if minutes == 0 { 0.0 } else { gain / minutes as f64 } * { let factor = 1.0 + noise.sample(rng); if s.noise_keeps_sign { factor.max(0.0) } else { factor } };
+            out.push(Node { actions, state, gain, rate, found });
+            found += 1;
+        };
+        for step in steps.iter().filter(|a| !matches!(a, Action::Wait { .. })) {
+            let Some((next, step_gain)) = judge(state, step, &mut idle) else { continue };
+            let gain = gain_so_far + step_gain;
             let mut actions = from.to_vec();
             actions.push(*step);
-            out.push(Node { actions, state: next, gain, rate, found });
-            found += 1;
+            // With no room left to carry, setting something down and picking something up is
+            // looked at as one move: by itself the setting down gains nothing, and an agent that
+            // looks one step ahead would never see what it is for.
+            if s.swap_when_full && state.carry_free <= crate::units::NO_ROOM && next.carry_free > crate::units::NO_ROOM {
+                let mut idle_after: Vec<(u64, f64)> = Vec::new();
+                for follow in options(&next, cat, s).iter().filter(|a| !matches!(a, Action::Wait { .. })) {
+                    let Some((after, follow_gain)) = judge(&next, follow, &mut idle_after) else { continue };
+                    if after.carry_free < next.carry_free {
+                        let mut both = actions.clone();
+                        both.push(*follow);
+                        push(both, after, gain + follow_gain, rng, &mut out);
+                    }
+                }
+            }
+            push(actions, next, gain, rng, &mut out);
         }
         out
     };

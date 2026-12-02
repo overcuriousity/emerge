@@ -44,6 +44,8 @@ noise_min = 0.02
 noise_max = 0.60
 # An error of estimate misjudges how much, never whether a step gains or loses.
 noise_keeps_sign = true
+# With full hands, setting one thing down and picking another up is weighed as one move.
+swap_when_full = true
 # A brain discounts risky work by fail chance x (this - risk_appetite).
 risk_caution_base = 1.5
 # Goods in hand count toward how well off an agent judges itself, at this share of what they

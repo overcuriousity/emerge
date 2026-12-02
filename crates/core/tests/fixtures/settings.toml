@@ -44,6 +44,8 @@ noise_min = 0.02
 noise_max = 0.60
 # Off as in stages 1 and 2, whose histories are pinned: an error beyond the whole estimate turns its sign.
 noise_keeps_sign = false
+# Off as in stages 1 and 2, whose histories are pinned.
+swap_when_full = false
 # A brain discounts risky work by fail chance x (this - risk_appetite).
 risk_caution_base = 1.5
 # Goods in hand count toward how well off an agent judges itself, at this share of what they

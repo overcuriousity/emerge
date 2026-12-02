@@ -834,3 +834,38 @@ fn two_readable_brains_strike_a_deal_in_the_world() {
     }
     assert!(struck >= 3, "{struck} of 5 runs had an agreement followed by two terms kept");
 }
+
+/// The owner's ruling (Dec 2): an agent can set something down when there is something more
+/// important to pick up. Traced on the station: an agent died of thirst with its hands full of
+/// waste, beside water. Whether what fills the hands is worth nothing (waste) or something
+/// (food, when it is not hungry), a thirsty agent frees its hands and fetches water.
+#[test]
+fn hands_full_of_the_lesser_thing_are_emptied_for_the_greater() {
+    for held in ["waste", "plants"] {
+        for (seed, iq) in [(1, 100.0), (2, 100.0), (3, 85.0), (4, 115.0), (5, 100.0), (6, 70.0)] {
+            let w = build_social_with(1, BrainKind::Random, |_, _, s| {
+                s.worth_doing_rate = 0.000001;
+                s.noise_keeps_sign = true;
+                s.swap_when_full = true;
+                s.experiment_base = 0.0;
+                s.experiment_urgency_gain = 0.0;
+            })
+            .world;
+            let (water, held) = (good(&w.catalogue, "water"), good(&w.catalogue, held));
+            let tap = object_of(&w, "tap");
+            let mut o = observe(&w, AgentId(2));
+            o.traits.iq = iq;
+            o.holdings.fill(Qty::ZERO);
+            o.holdings[held.index()] = Qty::from_f64(w.settings.carry_capacity);
+            o.own = o.holdings.clone();
+            o.carry_free = 0.0;
+            o.needs[0] = 0.05;
+            o.needs[1] = 1.0;
+            let c = options(&o, &w.catalogue, &w.settings);
+            let mut b = ReadableBrain::new(&w.catalogue, &w.settings);
+            let Choice::Plan(plan) = b.decide(&o, &c, &mut SimRng::seed_from_u64(seed)) else { panic!("a plan") };
+            let frees = matches!(plan[0], Action::Put { good, .. } | Action::Give { good, .. } if good == held);
+            assert!(frees && plan.get(1) == Some(&Action::GatherFrom { object: tap, good: water }), "{}: seed {seed}, iq {iq}: {plan:?}", w.catalogue.goods[held.index()].key);
+        }
+    }
+}
