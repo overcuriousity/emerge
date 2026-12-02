@@ -184,21 +184,15 @@ fn lots_survive_save_and_load() {
     assert!(Simulation::load(&broken.save()).is_err());
 }
 
-/// Lots draw no random number and change no total: the history of the station fixture is what it
-/// was before them, apart from the new records of whose goods were used.
+/// Lots draw no random number and change no total. At the commit that built them, the station
+/// fixture's 20-day history without `Used` events was that of the commit before (hash
+/// 0xac625c0b0ff1e1c4, 3,406 events). Later tasks add things to do, so the history moves on and
+/// only the bookkeeping is checked here.
 #[test]
-fn lots_change_no_history() {
+fn lots_add_up_through_a_long_run() {
     let mut sim = build_station(1, BrainKind::Readable);
-    let mut v = VecSink::default();
-    sim.run_until(Minutes(20 * DAY), &mut v);
-    let mut h = HashSink::default();
-    for e in v.events.iter().filter(|e| !matches!(e.kind, EventKind::Used { .. })) {
-        h.event(e);
+    for day in 1..=20 {
+        sim.run_until(Minutes(day * DAY), &mut NullSink);
+        assert_eq!(sim.world.check_conservation(), Ok(()), "day {day}");
     }
-    assert_eq!((h.hash, h.events), STATION_20_DAYS, "{:#x} {}", h.hash, h.events);
-    assert_eq!(sim.world.check_conservation(), Ok(()));
 }
-
-/// The frozen station fixture, readable brains, seed 1, 20 days, without `Used` events: taken at
-/// the commit before lots were built.
-const STATION_20_DAYS: (u64, u64) = (0xac62_5c0b_0ff1_e1c4, 3_406);

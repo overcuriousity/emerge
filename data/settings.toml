@@ -95,3 +95,13 @@ untried_routine_days = 90.0
 # What is worth doing at all, in gain per minute. A step of a plan that adds less than this is
 # left out of it. Zero switches this off.
 worth_doing_rate = 0.000001
+
+# Between agents. Everything between agents happens within a room.
+give_minutes = 1
+attack_minutes = 1
+# Health an attack that hits takes; a weapon in hand adds its `attack` times this.
+attack_injury = 0.15
+attack_hit_chance = 0.8
+observe_options_minutes = [60, 240]
+# How many of those present an agent takes in: the next so many after its own ID.
+people_seen = 8

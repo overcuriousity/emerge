@@ -93,3 +93,13 @@ chain_max_steps = 4
 untried_routine_days = 90.0
 # Off in the frozen fixture, so that stage 1 and 2 tests keep their numbers.
 worth_doing_rate = 0.0
+
+# Between agents. Everything between agents happens within a room.
+give_minutes = 1
+attack_minutes = 1
+# Health an attack that hits takes; a weapon in hand adds its `attack` times this.
+attack_injury = 0.15
+attack_hit_chance = 0.8
+observe_options_minutes = [60, 240]
+# How many of those present an agent takes in: the next so many after its own ID.
+people_seen = 8

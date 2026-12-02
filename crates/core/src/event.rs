@@ -10,7 +10,12 @@ use crate::units::{AgentId, Minutes, NeedId};
 pub enum EventKind {
     Started(Action),
     Finished(Action, Outcome),
-    Died { cause: Option<NeedId> },
+    Died {
+        cause: Option<NeedId>,
+        /// Who dealt the last injury, if the agent died of injury and of no empty need.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<AgentId>,
+    },
     /// The action just finished touched a thing of `owner`'s, with or without a permit. Follows
     /// the `Finished`, for the same agent. A record, not a judgement.
     Used { owner: AgentId, permitted: bool },

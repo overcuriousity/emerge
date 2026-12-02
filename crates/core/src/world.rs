@@ -50,6 +50,12 @@ pub struct Agent {
     /// up. Filled as the action starts and finishes; the run loop reports and clears it.
     #[serde(default)]
     pub used_of: Vec<AgentId>,
+    /// What it is doing now, the walk while it walks; none between actions and for the dead.
+    #[serde(default)]
+    pub doing: Option<crate::action::Action>,
+    /// Who last injured it.
+    #[serde(default)]
+    pub hurt_by: Option<AgentId>,
 }
 
 /// A stand-in for a producing machine: it refills by itself up to a cap.
@@ -193,6 +199,8 @@ impl World {
                 pos: if scenario.agent_start.is_empty() { Pos::default() } else { scenario.agent_start[i as usize % scenario.agent_start.len()] },
                 room: None,
                 used_of: Vec::new(),
+                doing: None,
+                hurt_by: None,
             });
             let agent = agents.last_mut().expect("just pushed");
             agent.room = station.room_at(agent.pos);
@@ -671,6 +679,15 @@ impl World {
         self.agents.iter().filter(|a| a.alive && a.room == Some(room)).map(|a| a.id).collect()
     }
 
+    /// The people an agent takes in: of the living in its room, the next `people_seen` after its
+    /// own ID, wrapping round. Both what a brain is shown and what it is offered go by this.
+    pub fn people(&self, a: AgentId) -> Vec<AgentId> {
+        let Some(room) = self.agents.get(a.index()).filter(|x| x.alive).and_then(|x| x.room) else { return Vec::new() };
+        let others: Vec<AgentId> = self.present(room).into_iter().filter(|o| *o != a).collect();
+        let from = others.partition_point(|o| *o < a);
+        others[from..].iter().chain(&others[..from]).take(self.settings.people_seen).copied().collect()
+    }
+
     /// Both alive, two different agents, and in the same room.
     pub fn together(&self, a: AgentId, b: AgentId) -> bool {
         let (Some(x), Some(y)) = (self.agents.get(a.index()), self.agents.get(b.index())) else { return false };
@@ -700,6 +717,8 @@ impl World {
                 at.or_else(|| crate::action::machine_for(self, a, recipe)).and_then(of_object)
             }
             Action::Gather { .. } | Action::Consume { .. } | Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => None,
+            // What is done to a person, or to nothing, touches nobody's thing.
+            Action::Give { .. } | Action::Attack { .. } | Action::Observe { .. } => None,
         };
         owner.filter(|o| *o != a)
     }

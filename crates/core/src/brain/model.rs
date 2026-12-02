@@ -40,7 +40,9 @@ fn minutes_of(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings)
             let amount = consume_amount(&def.effects, &obs.needs, obs.holdings[good.index()], s.consume_max_units);
             return consume_minutes(amount, def.minutes_per_unit, s.consume_minutes);
         }
-        Action::Rest { minutes } | Action::Wait { minutes } | Action::RestAt { minutes, .. } => minutes,
+        Action::Rest { minutes } | Action::Wait { minutes } | Action::RestAt { minutes, .. } | Action::Observe { minutes } => minutes,
+        Action::Give { .. } => s.give_minutes,
+        Action::Attack { .. } => s.attack_minutes,
         Action::Move { .. } => 0,
         Action::Put { .. } => s.put_minutes,
         Action::Take { .. } => s.take_minutes,
@@ -481,7 +483,21 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 view.powered = on;
             }
         }
-        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => {}
+        Action::Give { to, good, qty } => {
+            // What is given is gone from one's hands, one's own first, and the other carries it.
+            let weight = cat.goods[good.index()].weight;
+            if let Some(person) = out.people.iter_mut().find(|p| p.id == to) {
+                let carried: f64 = person.carrying.iter().zip(&cat.goods).map(|(q, g)| q.as_f64() * g.weight).sum();
+                let room = if weight > 0.0 { Qty::from_f64((s.carry_capacity - carried).max(0.0) / weight) } else { Qty(u64::MAX) };
+                let given = qty.min(out.holdings[good.index()]).min(room);
+                out.holdings[good.index()] = out.holdings[good.index()].saturating_sub(given);
+                own_less(&mut out.own, good, given);
+                if let Some(slot) = person.carrying.get_mut(good.index()) {
+                    *slot = slot.saturating_add(given);
+                }
+            }
+        }
+        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } | Action::Attack { .. } | Action::Observe { .. } => {}
     }
 
     pass_time(&mut out, &mut needs, obs.now, cat, s);
@@ -586,6 +602,12 @@ pub fn options(obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Action> 
     }
     if let Some(room) = obs.room {
         out.push(Action::Operate { switch: crate::infrastructure::Switch::Room(room), on: !obs.room_powered });
+        let handful = Qty::from_f64(s.handle_units);
+        for person in &obs.people {
+            out.extend(goods().filter(|g| obs.holdings[g.index()] > Qty::ZERO).map(|good| Action::Give { to: person.id, good, qty: obs.holdings[good.index()].min(handful) }));
+            out.push(Action::Attack { target: person.id });
+        }
+        out.extend(s.observe_options_minutes.iter().map(|m| Action::Observe { minutes: *m }));
     }
     out.push(Action::Wait { minutes: s.wait_minutes });
     out
@@ -628,6 +650,12 @@ pub fn offered(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings
         Action::Wait { minutes } => minutes == s.wait_minutes,
         Action::Operate { switch: crate::infrastructure::Switch::Object(object), on } => seen(object).is_some_and(|(v, def)| !def.processes.is_empty() && on != v.on),
         Action::Operate { switch: crate::infrastructure::Switch::Room(room), on } => obs.room == Some(room) && on != obs.room_powered,
+        Action::Give { to, good, qty } => {
+            // Any quantity can be given; the list of options names a handful.
+            obs.room.is_some() && good_ok(good) && obs.people.iter().any(|p| p.id == to) && obs.holdings[good.index()] > Qty::ZERO && qty > Qty::ZERO
+        }
+        Action::Attack { target } => obs.room.is_some() && obs.people.iter().any(|p| p.id == target),
+        Action::Observe { minutes } => obs.room.is_some() && s.observe_options_minutes.contains(&minutes),
         Action::Move { .. } => false,
     }
 }

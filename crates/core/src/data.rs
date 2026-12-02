@@ -86,6 +86,12 @@ pub struct Settings {
     pub chain_max_steps: usize,
     pub untried_routine_days: f64,
     pub worth_doing_rate: f64,
+    pub give_minutes: u32,
+    pub attack_minutes: u32,
+    pub attack_injury: f64,
+    pub attack_hit_chance: f64,
+    pub observe_options_minutes: Vec<u32>,
+    pub people_seen: usize,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -132,6 +138,8 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("chain_discount", s.chain_discount),
         ("untried_routine_days", s.untried_routine_days),
         ("worth_doing_rate", s.worth_doing_rate),
+        ("attack_injury", s.attack_injury),
+        ("attack_hit_chance", s.attack_hit_chance),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
@@ -140,7 +148,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         }
     }
     // Every action must take at least one minute, or time would not advance.
-    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes), ("put_minutes", s.put_minutes), ("take_minutes", s.take_minutes), ("infrastructure_tick_minutes", s.infrastructure_tick_minutes), ("operate_minutes", s.operate_minutes), ("repair_minutes", s.repair_minutes), ("relieve_minutes", s.relieve_minutes)];
+    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes), ("put_minutes", s.put_minutes), ("take_minutes", s.take_minutes), ("infrastructure_tick_minutes", s.infrastructure_tick_minutes), ("operate_minutes", s.operate_minutes), ("repair_minutes", s.repair_minutes), ("relieve_minutes", s.relieve_minutes), ("give_minutes", s.give_minutes), ("attack_minutes", s.attack_minutes)];
     for (name, value) in durations {
         if value == 0 {
             return Err(invalid(F, name, "must be at least 1"));
@@ -149,6 +157,12 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
     let positive = |x: f64| x.is_finite() && x > 0.0;
     if !positive(s.search_iq_step) || !positive(s.noise_iq_scale) || s.search_depth_max == 0 || s.noise_min > s.noise_max {
         return Err(invalid(F, "search", "search_iq_step and noise_iq_scale must be above 0, search_depth_max at least 1, noise_min at most noise_max"));
+    }
+    if s.attack_hit_chance > 1.0 {
+        return Err(invalid(F, "attack_hit_chance", "is a chance: at most 1"));
+    }
+    if s.observe_options_minutes.is_empty() || s.observe_options_minutes.contains(&0) {
+        return Err(invalid(F, "observe_options_minutes", "needs at least one value, each at least 1"));
     }
     if s.rest_options_minutes.is_empty() || s.rest_options_minutes.contains(&0) {
         return Err(invalid(F, "rest_options_minutes", "needs at least one value, each at least 1"));
@@ -235,6 +249,9 @@ pub struct GoodDef {
     /// The share of every quantity of the good, wherever it is, that is lost per day.
     #[serde(default)]
     pub leak_per_day: f64,
+    /// How much worse an attack is with one of these in hand: the injury is multiplied by 1 + this.
+    #[serde(default)]
+    pub attack: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -391,6 +408,8 @@ struct RawGood {
     fouls: f64,
     #[serde(default)]
     leak_per_day: f64,
+    #[serde(default)]
+    attack: f64,
 }
 
 #[derive(Deserialize)]
@@ -487,8 +506,8 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         if goods.iter().any(|d: &GoodDef| d.key == g.key) {
             return Err(invalid(F, entry, "duplicate key"));
         }
-        if ![g.weight, g.minutes_per_unit, g.spoil_per_day, g.fouls, g.leak_per_day].into_iter().all(ok_rate) {
-            return Err(invalid(F, entry, "weight, minutes_per_unit, spoil_per_day, fouls and leak_per_day must be non-negative numbers"));
+        if ![g.weight, g.minutes_per_unit, g.spoil_per_day, g.fouls, g.leak_per_day, g.attack].into_iter().all(ok_rate) {
+            return Err(invalid(F, entry, "weight, minutes_per_unit, spoil_per_day, fouls, leak_per_day and attack must be non-negative numbers"));
         }
         let mut effects = Vec::with_capacity(g.effects.len());
         for e in &g.effects {
@@ -498,7 +517,7 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             }
             effects.push((id, e.fill));
         }
-        goods.push(GoodDef { key: g.key.clone(), weight: g.weight, minutes_per_unit: g.minutes_per_unit, effects, spoils_into: None, spoil_per_day: g.spoil_per_day, fouls: g.fouls, leak_per_day: g.leak_per_day });
+        goods.push(GoodDef { key: g.key.clone(), weight: g.weight, minutes_per_unit: g.minutes_per_unit, effects, spoils_into: None, spoil_per_day: g.spoil_per_day, fouls: g.fouls, leak_per_day: g.leak_per_day, attack: g.attack });
     }
     let good_keys: Vec<String> = goods.iter().map(|g| g.key.clone()).collect();
     let good_id = |key: &str| good_keys.iter().position(|k| k == key).map(|i| GoodId(i as u16));

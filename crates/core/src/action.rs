@@ -36,6 +36,12 @@ pub enum Action {
     Repair { object: ObjectId },
     /// Relieve oneself: on the floor of the room (none), or into an object that accepts what the body gives up.
     Relieve { at: Option<ObjectId> },
+    /// Hand goods to someone in the same room.
+    Give { to: AgentId, good: GoodId, qty: Qty },
+    /// Injure someone in the same room.
+    Attack { target: AgentId },
+    /// Watch the room one stands in.
+    Observe { minutes: u32 },
 }
 
 /// What kind of action it is, with its parameters left out.
@@ -54,6 +60,9 @@ pub enum ActionKind {
     Operate,
     Repair,
     Relieve,
+    Give,
+    Attack,
+    Observe,
 }
 
 impl Action {
@@ -72,6 +81,9 @@ impl Action {
             Action::Operate { .. } => ActionKind::Operate,
             Action::Repair { .. } => ActionKind::Repair,
             Action::Relieve { .. } => ActionKind::Relieve,
+            Action::Give { .. } => ActionKind::Give,
+            Action::Attack { .. } => ActionKind::Attack,
+            Action::Observe { .. } => ActionKind::Observe,
         }
     }
 }
@@ -80,16 +92,19 @@ impl Action {
 pub enum Outcome {
     Done,
     Got { good: GoodId, qty: Qty },
-    /// Set down this much.
+    /// Set down, or handed over, this much.
     Left { good: GoodId, qty: Qty },
     Failed,
+    /// Stopped before its end.
+    Cut,
 }
 
 /// Every action physically open to the agent now, in a fixed order: Gather by source,
 /// Craft by recipe, Consume by good, Rest by option; then, per object the agent knows of in
 /// object order, GatherFrom, Put and Take by good, RestAt by option, Repair, its switch if it has
 /// processes, and Relieve; then Put, Take and Relieve on the floor and the switch of the room the
-/// agent is in; then one Wait. Never empty.
+/// agent is in; then, per person it takes in, a Give of each good held and an Attack; then
+/// Observe by option; then one Wait. Never empty.
 pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
     let mut out = Vec::new();
     let goods = || (0..w.catalogue.goods.len()).map(|i| GoodId(i as u16));
@@ -117,6 +132,12 @@ pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
     out.extend(on_floor.filter(|action| possible(w, a, action)));
     if let Some(room) = w.agents[a.index()].room {
         out.push(Action::Operate { switch: Switch::Room(room), on: !w.station.rooms[room.index()].powered });
+        let handful = Qty::from_f64(w.settings.handle_units);
+        for person in w.people(a) {
+            out.extend(goods().map(|good| Action::Give { to: person, good, qty: w.agents[a.index()].holdings[good.index()].min(handful) }).filter(|action| possible(w, a, action)));
+            out.push(Action::Attack { target: person });
+        }
+        out.extend(w.settings.observe_options_minutes.iter().map(|m| Action::Observe { minutes: *m }));
     }
     out.push(Action::Wait { minutes: w.settings.wait_minutes });
     out
@@ -135,6 +156,8 @@ pub fn place_of(w: &World, a: AgentId, action: &Action) -> Option<Pos> {
         Action::Put { into: None, .. } | Action::Take { from: None, .. } => None,
         Action::Craft { recipe } => machine_for(w, a, recipe).and_then(at),
         Action::Gather { .. } | Action::Consume { .. } | Action::Rest { .. } | Action::Wait { .. } => None,
+        // Between people everything happens where they stand: in the same room.
+        Action::Give { .. } | Action::Attack { .. } | Action::Observe { .. } => None,
     }
 }
 
@@ -273,6 +296,9 @@ fn possible(w: &World, a: AgentId, action: &Action) -> bool {
         Action::Wait { minutes } => minutes == w.settings.wait_minutes,
         // Reachability was checked above.
         Action::Move { .. } => true,
+        Action::Give { to, good, qty } => w.together(a, to) && good_ok(good) && qty > Qty::ZERO && agent.holdings[good.index()] > Qty::ZERO,
+        Action::Attack { target } => w.together(a, target),
+        Action::Observe { minutes } => agent.room.is_some() && w.settings.observe_options_minutes.contains(&minutes),
     }
 }
 
@@ -282,7 +308,9 @@ pub fn duration(w: &World, action: &Action) -> Minutes {
         Action::Gather { .. } => w.settings.gather_minutes,
         Action::Craft { recipe } => w.catalogue.recipes[recipe.index()].minutes,
         Action::Consume { .. } => w.settings.consume_minutes,
-        Action::Rest { minutes } | Action::Wait { minutes } | Action::RestAt { minutes, .. } => minutes,
+        Action::Rest { minutes } | Action::Wait { minutes } | Action::RestAt { minutes, .. } | Action::Observe { minutes } => minutes,
+        Action::Give { .. } => w.settings.give_minutes,
+        Action::Attack { .. } => w.settings.attack_minutes,
         Action::GatherFrom { .. } => w.settings.gather_minutes,
         Action::Put { .. } => w.settings.put_minutes,
         Action::Take { .. } => w.settings.take_minutes,
@@ -345,6 +373,9 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) -> Minutes {
         | Action::Put { .. }
         | Action::Take { .. }
         | Action::Operate { .. }
+        | Action::Give { .. }
+        | Action::Attack { .. }
+        | Action::Observe { .. }
         | Action::Relieve { at: None } => {}
     }
     takes
@@ -422,24 +453,25 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             first
         }
         Action::Consume { good } => {
-            let agent = &mut w.agents[a.index()];
-            let units = agent.consuming.as_f64();
-            agent.consuming = Qty::ZERO;
-            let before = agent.needs.fill.clone();
-            for (need, fill) in &w.catalogue.goods[good.index()].effects {
-                agent.needs.add(*need, fill * units);
-            }
-            // Pressure builds as the needs that feed it are met.
-            for (p, def) in w.catalogue.needs.iter().enumerate() {
-                if def.kind != NeedKind::Pressure {
-                    continue;
-                }
-                let fed: f64 = def.fed_by.iter().map(|n| (agent.needs.fill[n.index()] - before[n.index()]).max(0.0)).sum();
-                agent.needs.add(NeedId(p as u16), -fed * def.pressure_per_fill);
-            }
+            digest(w, a, good);
             Outcome::Done
         }
-        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => Outcome::Done,
+        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } | Action::Observe { .. } => Outcome::Done,
+        Action::Give { to, good, qty } => {
+            // The other is checked again now: it may have left or died meanwhile.
+            if !w.together(a, to) {
+                return Outcome::Failed;
+            }
+            let qty = qty.min(w.agents[a.index()].holdings[good.index()]).min(carryable(w, to, good));
+            // The giver's own go first and become the receiver's; what was another's stays theirs.
+            w.shift(Place::Hands(a), Place::Hands(to), good, qty, Some(a), Some(to));
+            Outcome::Left { good, qty }
+        }
+        Action::Attack { target } => {
+            // One number, whether or not the target is still there. The run loop deals the injury.
+            let hit = rng.random::<f64>() < w.settings.attack_hit_chance;
+            if hit && w.together(a, target) { Outcome::Done } else { Outcome::Failed }
+        }
         Action::GatherFrom { object, good } => {
             let skill = w.agents[a.index()].skills.gather;
             let failed = rng.random::<f64>() < fail_chance(w.settings.fail_chance_base, w.settings.fail_chance_min, skill);
@@ -540,6 +572,65 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
     }
 }
 
+/// Applies what a consume under way does: its full effect on the needs it serves, and the
+/// pressure that builds as they are met.
+fn digest(w: &mut World, a: AgentId, good: GoodId) {
+    let agent = &mut w.agents[a.index()];
+    let units = agent.consuming.as_f64();
+    agent.consuming = Qty::ZERO;
+    let before = agent.needs.fill.clone();
+    for (need, fill) in &w.catalogue.goods[good.index()].effects {
+        agent.needs.add(*need, fill * units);
+    }
+    for (p, def) in w.catalogue.needs.iter().enumerate() {
+        if def.kind != NeedKind::Pressure {
+            continue;
+        }
+        let fed: f64 = def.fed_by.iter().map(|n| (agent.needs.fill[n.index()] - before[n.index()]).max(0.0)).sum();
+        agent.needs.add(NeedId(p as u16), -fed * def.pressure_per_fill);
+    }
+}
+
+/// Ends an action before its time: needs are brought to `at` (as rest, for a rest), a rest at an
+/// object counts for the minutes spent, the place at an object is freed. A consume takes its full
+/// effect; a craft loses its inputs. Nothing else happens. A walk is ended by the run loop.
+pub fn abort(w: &mut World, a: AgentId, action: &Action, began: Minutes, at: Minutes) {
+    let resting = matches!(action, Action::Rest { .. } | Action::RestAt { .. });
+    let World { agents, catalogue, settings, .. } = w;
+    agents[a.index()].needs.advance(catalogue, settings, at, resting);
+    match *action {
+        Action::RestAt { object, .. } => {
+            w.objects[object.index()].users.retain(|u| *u != a);
+            let hours = at.0.saturating_sub(began.0) as f64 / HOUR as f64;
+            let effects = w.object_type(object).need_effects.clone();
+            for (need, per_hour) in effects {
+                w.agents[a.index()].needs.add(need, per_hour * hours);
+            }
+        }
+        Action::Relieve { at: Some(object) } => w.objects[object.index()].users.retain(|u| *u != a),
+        Action::Craft { .. } => {
+            for o in &mut w.objects {
+                o.users.retain(|u| *u != a);
+            }
+        }
+        Action::Consume { good } => digest(w, a, good),
+        _ => {}
+    }
+}
+
+/// What an attack that hit does to its target: the injury, more with a weapon in the attacker's
+/// hands, the stress of it, and the memory of who did it. The target's needs are up to date.
+pub fn injure(w: &mut World, attacker: AgentId, target: AgentId) {
+    let weapon = w.agents[attacker.index()].holdings.iter().zip(&w.catalogue.goods).filter(|(held, _)| **held >= Qty::UNIT).map(|(_, def)| def.attack).fold(0.0, f64::max);
+    let injury = w.settings.attack_injury * (1.0 + weapon);
+    let per_lost = w.settings.stress_per_health_lost;
+    let needs = &mut w.agents[target.index()].needs;
+    let lost = injury.min(needs.health).max(0.0);
+    needs.health = (needs.health - injury).max(0.0);
+    needs.stress = (needs.stress + lost * per_lost).clamp(0.0, 1.0);
+    w.agents[target.index()].hurt_by = Some(attacker);
+}
+
 /// How much of a good the agent can still carry.
 fn carryable(w: &World, a: AgentId, good: GoodId) -> Qty {
     let weight = w.catalogue.goods[good.index()].weight;
@@ -583,8 +674,12 @@ mod tests {
         let w = &sim.world;
         let c = candidates(w, AgentId(2));
         let n = c.len();
-        assert_eq!(c[n - 2], Action::Operate { switch: Switch::Room(crate::station::RoomId(1)), on: false });
         assert_eq!(c[n - 1], Action::Wait { minutes: 30 });
+        // After the room's switch come the people (agent 3 is in the room) and the watching.
+        let room_switch = c.iter().position(|a| *a == Action::Operate { switch: Switch::Room(crate::station::RoomId(1)), on: false }).unwrap();
+        let water = GoodId(0);
+        assert_eq!(c[room_switch + 1], Action::Give { to: AgentId(3), good: water, qty: Qty::units(2) });
+        assert_eq!(&c[n - 4..n - 1], &[Action::Attack { target: AgentId(3) }, Action::Observe { minutes: 60 }, Action::Observe { minutes: 240 }]);
         // The tap (object 1) has a process and nothing to repair or relieve at: its switch is its last entry.
         let tap_switch = c.iter().position(|a| *a == Action::Operate { switch: Switch::Object(ObjectId(1)), on: false }).unwrap();
         assert!(matches!(c[tap_switch - 1], Action::GatherFrom { object: ObjectId(1), .. } | Action::Put { into: Some(ObjectId(1)), .. }), "{:?}", c[tap_switch - 1]);

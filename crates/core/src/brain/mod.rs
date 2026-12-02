@@ -72,6 +72,17 @@ fn yes() -> bool {
     true
 }
 
+/// Someone in the same room, as a brain sees them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PersonView {
+    pub id: AgentId,
+    /// The kind of thing they are doing, if anything.
+    pub doing: Option<crate::action::ActionKind>,
+    /// What they carry, per good.
+    pub carrying: Vec<Qty>,
+    pub health: f64,
+}
+
 /// Everything a brain is shown. Bounded in size, so that a network can take it as input:
 /// sources are the first `max_observed_sources` the agent may use, by ID.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -115,6 +126,9 @@ pub struct Observation {
     pub own: Vec<Qty>,
     #[serde(default)]
     pub floor_own: Vec<Qty>,
+    /// The people it takes in: of those in its room, the next few after its own ID.
+    #[serde(default)]
+    pub people: Vec<PersonView>,
 }
 
 pub fn observe(w: &World, a: AgentId) -> Observation {
@@ -218,6 +232,14 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         room_powered: agent.room.is_none_or(|r| w.station.rooms[r.index()].powered),
         own,
         floor_own,
+        people: w
+            .people(a)
+            .into_iter()
+            .map(|p| {
+                let other = &w.agents[p.index()];
+                PersonView { id: p, doing: other.doing.map(|action| action.kind()), carrying: other.holdings.clone(), health: other.needs.health }
+            })
+            .collect(),
     }
 }
 

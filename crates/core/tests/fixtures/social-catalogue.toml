@@ -1,5 +1,8 @@
 # Fixture for the stage 3 tests: the frozen station catalogue, with what stage 3 adds appended.
 # Do not edit to tune.
+
+# What a body leaves where an agent dies, besides what it carried.
+body = [{ good = "corpse", qty = 1.0 }]
 [[need]]
 key = "water"
 level = 1
@@ -189,3 +192,15 @@ at = "workbench"
 power = 0.3
 inputs = [{ good = "ore", qty = 2.0 }]
 outputs = [{ good = "parts", qty = 1.0 }]
+
+# ---- Stage 3
+
+[[good]]
+key = "corpse"
+weight = 10.0
+
+# A weapon is a good with an attack number: an attack with one in hand injures that much more.
+[[good]]
+key = "club"
+weight = 1.0
+attack = 1.0

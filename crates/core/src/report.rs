@@ -53,8 +53,15 @@ fn describe(action: &Action, outcome: &Outcome, began: Minutes, ended: Minutes, 
         Action::Repair { object: o } => format!("repair {}", object(o)),
         Action::Relieve { at: Some(o) } => format!("relieve oneself at {}", object(o)),
         Action::Relieve { at: None } => "relieve oneself on the floor".to_string(),
+        Action::Give { to, good: g, .. } => format!("give {} to agent {}", amount(g), to.0),
+        Action::Attack { target } => format!("attack agent {}", target.0),
+        Action::Observe { minutes } => format!("watch the room {minutes} min"),
     };
-    if *outcome == Outcome::Failed { format!("{text} (failed)") } else { text }
+    match outcome {
+        Outcome::Failed => format!("{text} (failed)"),
+        Outcome::Cut => format!("{text} (cut short)"),
+        _ => text,
+    }
 }
 
 /// One agent's history as text lines from its events, with runs of the same action folded
@@ -76,11 +83,12 @@ pub fn life_history(events: &[Event], agent: AgentId, cat: &Catalogue, kinds: &[
                     push(start, describe(action, outcome, start, e.at, cat, kinds), &mut lines);
                 }
             }
-            EventKind::Died { cause } => {
+            EventKind::Died { cause, by } => {
                 if e.at >= from && e.at <= to {
-                    let text = match cause.and_then(|n| cat.needs.get(n.index())) {
-                        Some(need) => format!("dies of {}", need.key),
-                        None => "dies".to_string(),
+                    let text = match (cause.and_then(|n| cat.needs.get(n.index())), by) {
+                        (Some(need), _) => format!("dies of {}", need.key),
+                        (None, Some(killer)) => format!("dies, killed by agent {}", killer.0),
+                        (None, None) => "dies".to_string(),
                     };
                     push(e.at, text, &mut lines);
                 }
@@ -226,7 +234,7 @@ mod tests {
     #[test]
     fn a_history_ends_with_the_death_and_its_cause() {
         let cat = station_cat();
-        let events = vec![ev(DAY + 90, EventKind::Died { cause: cat.need("air") })];
+        let events = vec![ev(DAY + 90, EventKind::Died { cause: cat.need("air"), by: None })];
         assert_eq!(life_history(&events, AgentId(0), &cat, &kinds(&cat), Minutes(0), Minutes(2 * DAY)), vec!["day 1 01:30  dies of air".to_string()]);
     }
 

@@ -40,6 +40,16 @@ struct Course {
     /// What the agent saw before each step of the choice so far, the first being `before`.
     #[serde(default)]
     states: Vec<Observation>,
+    /// When the action in progress began (the walk, for a walk).
+    #[serde(default)]
+    began: Minutes,
+    /// The time of the wake-up this agent is waiting for. A wake-up at any other time is stale
+    /// (its action was cut short) and is ignored. None, as in runs saved before stage 3, takes any.
+    #[serde(default)]
+    expect: Option<Minutes>,
+    /// Whether the choice was cut short from outside, so that it does not count as carried out.
+    #[serde(default)]
+    cut: bool,
 }
 
 /// The wake-ups of the infrastructure carry this in place of an agent.
@@ -121,6 +131,10 @@ impl Simulation {
                 continue;
             }
             let i = id.index();
+            // The dead do nothing, and a wake-up for an action that was cut short is stale.
+            if !self.world.agents[i].alive || self.courses[i].expect.is_some_and(|expected| expected != at) {
+                continue;
+            }
 
             // What the agent arrived to do, if it just finished a walk.
             let mut arrived_for = None;
@@ -129,6 +143,7 @@ impl Simulation {
                     // Whose thing it touches is read before the action lets go of it.
                     let touched = self.world.owner_touched(id, &action).map(|owner| (owner, self.world.permitted(id, &action)));
                     let outcome = action::finish(&mut self.world, id, &action, at, &mut self.rng);
+                    self.world.agents[i].doing = None;
                     self.courses[i].done.push(action);
                     sink.event(&Event { at, agent: id, kind: EventKind::Finished(action, outcome) });
                     // One record per owner whose thing or goods the action used, by ID.
@@ -142,6 +157,11 @@ impl Simulation {
                     for owner in owners {
                         sink.event(&Event { at, agent: id, kind: EventKind::Used { owner, permitted } });
                     }
+                    // An attack that hit: whatever the target was doing ends, then it is hurt.
+                    if let (Action::Attack { target }, action::Outcome::Done) = (action, outcome) {
+                        self.cut_short(target, at, sink);
+                        action::injure(&mut self.world, id, target);
+                    }
                 } else {
                     let still_walking = self.finish_leg(id, at, sink);
                     if still_walking && !self.world.agents[i].needs.is_dead() {
@@ -149,12 +169,16 @@ impl Simulation {
                         self.schedule_leg(id);
                         continue;
                     }
+                    self.world.agents[i].doing = None;
                     if !still_walking {
                         sink.event(&Event { at, agent: id, kind: EventKind::Finished(action, action::Outcome::Done) });
                         match self.courses[i].waiting.take() {
                             Some(waiting) => arrived_for = Some(waiting),
                             None => self.courses[i].done.push(action),
                         }
+                    } else {
+                        // It died on the way: the walk ends here.
+                        sink.event(&Event { at, agent: id, kind: EventKind::Finished(action, action::Outcome::Cut) });
                     }
                 }
             }
@@ -164,9 +188,12 @@ impl Simulation {
                 let agent = &mut self.world.agents[i];
                 agent.alive = false;
                 agent.died_of = cause;
+                agent.doing = None;
+                // Killed by another, if it was injured and no need that costs health is empty.
+                let by = agent.hurt_by.filter(|_| cause.is_none());
                 self.courses[i].legs.clear();
                 self.world.bury(id);
-                sink.event(&Event { at, agent: id, kind: EventKind::Died { cause } });
+                sink.event(&Event { at, agent: id, kind: EventKind::Died { cause, by } });
                 continue;
             }
 
@@ -200,6 +227,8 @@ impl Simulation {
             course.walked = 0;
             course.waiting = if matches!(next, Action::Move { .. }) { None } else { Some(next) };
             course.current = Some(Action::Move { to });
+            course.began = at;
+            self.world.agents[i].doing = Some(Action::Move { to });
             sink.event(&Event { at, agent: id, kind: EventKind::Started(Action::Move { to }) });
             self.schedule_leg(id);
             return;
@@ -207,8 +236,40 @@ impl Simulation {
         let takes = action::start(&mut self.world, id, &next);
         sink.event(&Event { at, agent: id, kind: EventKind::Started(next) });
         self.courses[i].current = Some(next);
-        let wake = Minutes(at.0.saturating_add(takes.0.max(1)));
-        self.queue.push(Reverse((wake, self.rng.random::<u64>(), id)));
+        self.courses[i].began = at;
+        self.world.agents[i].doing = Some(next);
+        self.wake(id, Minutes(at.0.saturating_add(takes.0.max(1))));
+    }
+
+    /// Queues the agent's next wake-up, and notes its time as the one to expect.
+    fn wake(&mut self, id: AgentId, at: Minutes) {
+        self.courses[id.index()].expect = Some(at);
+        self.queue.push(Reverse((at, self.rng.random::<u64>(), id)));
+    }
+
+    /// Ends what the agent is doing before its time, as an attack does: the action is aborted and
+    /// reported as cut, the rest of the walk and of the plan is dropped, and the agent wakes now.
+    /// Its brain hears of it as of any plan cut short. Does nothing if no action is under way.
+    pub fn cut_short(&mut self, agent: AgentId, at: Minutes, sink: &mut dyn Sink) {
+        let i = agent.index();
+        let Some(action) = self.courses[i].current.take() else { return };
+        if self.courses[i].legs.is_empty() {
+            action::abort(&mut self.world, agent, &action, self.courses[i].began, at);
+        } else {
+            // On a walk it stops where the last leg ended; the way so far was walked.
+            let World { agents, catalogue, settings, .. } = &mut self.world;
+            agents[i].needs.advance_walking(catalogue, settings, at, false, true);
+        }
+        sink.event(&Event { at, agent, kind: EventKind::Finished(action, action::Outcome::Cut) });
+        let course = &mut self.courses[i];
+        course.legs.clear();
+        course.waiting = None;
+        course.rest.clear();
+        course.cut = true;
+        let who = &mut self.world.agents[i];
+        who.doing = None;
+        who.used_of.clear();
+        self.wake(agent, at);
     }
 
     /// Queues the end of the leg under way. Legs are timed from the start of the walk, so a whole
@@ -217,7 +278,7 @@ impl Simulation {
         let course = &self.courses[id.index()];
         let tiles = course.walked + course.legs.first().map_or(0, Vec::len);
         let wake = Minutes(course.walk_start.0.saturating_add(action::walk_minutes(tiles, &self.world.settings)));
-        self.queue.push(Reverse((wake, self.rng.random::<u64>(), id)));
+        self.wake(id, wake);
     }
 
     /// Ends the leg under way: needs drain as for walking, the agent stands at the leg's end and
@@ -272,13 +333,14 @@ impl Simulation {
         }
 
         let course = std::mem::take(&mut self.courses[i]);
+        self.courses[i].expect = course.expect;
         if course.before.is_some() {
             let mut states = course.states;
             if states.is_empty() {
                 states.extend(course.before.clone());
             }
             states.push(observation.clone());
-            self.brains[i].feedback_steps(&states, &course.done, course.rest.is_empty());
+            self.brains[i].feedback_steps(&states, &course.done, course.rest.is_empty() && !course.cut);
         }
 
         let candidates = action::candidates(&self.world, id);
@@ -286,7 +348,8 @@ impl Simulation {
         let mut plan = usable_plan(&choice, &candidates, &self.world, id);
         sink.decision(&DecisionRecord { observation: observation.clone(), candidates, choice });
         let first = plan.remove(0);
-        self.courses[i] = Course { current: None, rest: plan, done: Vec::new(), before: Some(observation.clone()), states: vec![observation], ..Course::default() };
+        let expect = self.courses[i].expect;
+        self.courses[i] = Course { current: None, rest: plan, done: Vec::new(), before: Some(observation.clone()), states: vec![observation], expect, ..Course::default() };
         first
     }
 
@@ -342,7 +405,7 @@ impl Simulation {
             crate::world::Place::Floor(r) => r.index() < rooms,
             crate::world::Place::Air => true,
         };
-        if w.lots.iter().any(|l| !place_ok(l.place) || l.good.index() >= goods || !agent_ok(l.owner)) || w.agents.iter().any(|a| a.used_of.iter().any(|o| o.index() >= n)) {
+        if w.lots.iter().any(|l| !place_ok(l.place) || l.good.index() >= goods || !agent_ok(l.owner)) || w.agents.iter().any(|a| a.used_of.iter().any(|o| o.index() >= n) || !agent_ok(a.hurt_by)) {
             return bad("a lot names a place, a good or an owner that does not exist");
         }
         if w.breath_remainder.len() != needs || w.floor.len() != rooms || w.floor.iter().any(|f| f.len() != goods) || w.air.len() != goods {

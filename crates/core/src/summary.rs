@@ -12,8 +12,8 @@ use crate::sim::Simulation;
 use crate::units::{AgentId, Minutes, NeedId};
 
 /// The order of `Summary::minutes_by_action`.
-pub const ACTION_NAMES: [&str; SLOTS] = ["gather", "craft", "consume", "rest", "wait", "walk", "put", "take", "operate", "repair", "relieve"];
-const SLOTS: usize = 11;
+pub const ACTION_NAMES: [&str; SLOTS] = ["gather", "craft", "consume", "rest", "wait", "walk", "put", "take", "operate", "repair", "relieve", "give", "attack", "observe"];
+const SLOTS: usize = 14;
 
 fn action_slot(action: &Action) -> usize {
     match action {
@@ -28,6 +28,9 @@ fn action_slot(action: &Action) -> usize {
         Action::Operate { .. } => 8,
         Action::Repair { .. } => 9,
         Action::Relieve { .. } => 10,
+        Action::Give { .. } => 11,
+        Action::Attack { .. } => 12,
+        Action::Observe { .. } => 13,
     }
 }
 
@@ -65,7 +68,7 @@ impl Sink for Summary {
                     self.minutes_by_action[action_slot(action)] += e.at.0.saturating_sub(began.0);
                 }
             }
-            EventKind::Died { cause } => self.deaths.push((e.agent, e.at, *cause)),
+            EventKind::Died { cause, .. } => self.deaths.push((e.agent, e.at, *cause)),
             EventKind::Entered { .. } | EventKind::Infra(_) | EventKind::Used { .. } => {}
         }
     }
