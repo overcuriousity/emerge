@@ -1,0 +1,27 @@
+# What the report counts as roles, money and a living population (spec section 12).
+# PLACEHOLDERS: the owner sets the real numbers after the base runs (stage 3, Task 15, Step 2).
+
+# The last so many years of a run are looked at; an agent is labelled if it lived this many days in them.
+window_years = 5
+min_days_in_window = 365
+# An agent lives from a source if at least this share of what it consumed came from it.
+label_share = 0.5
+
+# Roles: those who live from exchange or from carrying are at least this share of the labelled and less than that;
+exchangers_min = 0.05
+exchangers_max = 0.5
+# and there are at least so many who live from watching, and from taking.
+watchers_min_share = 0.02
+watchers_min = 2
+takers_min_share = 0.02
+takers_min = 2
+
+# Money: at least this share of those who received anything by give passed one good on at this rate or more,
+money_agents_share = 0.5
+money_pass_on = 0.5
+# and that good is on one side of at least this share of the exchanges.
+money_exchange_share = 0.5
+
+# Population: at least this share of the founders' number alive, and no label above this share of the labelled.
+alive_min_share = 0.5
+largest_label_max = 0.8

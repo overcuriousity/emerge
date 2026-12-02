@@ -69,6 +69,14 @@ pub struct Simulation {
     /// Who may come later and what they are given; none for a closed world.
     #[serde(default)]
     newcomers: Option<Newcomers>,
+    /// Whether the agreements the scenario starts with have been reported as events. A run saved
+    /// before this existed counts as having reported them.
+    #[serde(default = "yes")]
+    announced: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What the simulation keeps of the scenario for those who arrive later.
@@ -105,7 +113,7 @@ impl Simulation {
             queue.push(Reverse((Minutes(immigration.check_days as u64 * DAY), rng.random::<u64>(), IMMIGRATION)));
             Newcomers { immigration, routines: scenario.routines.iter().filter(|r| r.agents.is_none()).cloned().collect(), brain }
         });
-        Simulation { world, brains, courses, rng, queue, newcomers }
+        Simulation { world, brains, courses, rng, queue, newcomers, announced: false }
     }
 
     /// Replaces one agent's brain, for transplanting a saved brain or for experiments.
@@ -124,6 +132,18 @@ impl Simulation {
     /// Runs every wake-up due at or before `end`. An action still in progress then stays in
     /// progress, and a later call continues it.
     pub fn run_until(&mut self, end: Minutes, sink: &mut dyn Sink) {
+        // The agreements a scenario starts with are told once, as made by their first party at
+        // the start, so that whoever reads only the events knows of them.
+        if !self.announced {
+            self.announced = true;
+            for a in &self.world.agreements {
+                if a.status == crate::agreement::Status::InForce
+                    && let [first, second] = a.parties[..]
+                {
+                    sink.event(&Event { at: a.made, agent: first, kind: EventKind::Agreed { agreement: a.id, with: second, terms: a.terms.clone(), days: None } });
+                }
+            }
+        }
         while let Some(Reverse((at, _, id))) = self.queue.peek().copied() {
             if at > end {
                 break;

@@ -155,6 +155,8 @@ pub enum Outcome {
     Got { good: GoodId, qty: Qty },
     /// Set down, or handed over, this much.
     Left { good: GoodId, qty: Qty },
+    /// Used up this much: eaten or drunk.
+    UsedUp { good: GoodId, qty: Qty },
     Failed,
     /// Stopped before its end.
     Cut,
@@ -546,8 +548,9 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             first
         }
         Action::Consume { good } => {
+            let qty = w.agents[a.index()].consuming;
             digest(w, a, good);
-            Outcome::Done
+            Outcome::UsedUp { good, qty }
         }
         Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } | Action::Observe { .. } => Outcome::Done,
         Action::Give { to, good, qty } => {

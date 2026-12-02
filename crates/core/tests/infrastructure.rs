@@ -215,7 +215,10 @@ fn the_harness_has_no_infrastructure_events() {
     // 0x6fe5_6d43_9f0f_a51c). The readable value was recorded again after brain fixes that change what
     // stage 1 brains decide: food needed now is not a reserve (Task 10), and each step of a plan is
     // measured against idling for that step (after the final review).
-    for (brain, hash, events) in [(BrainKind::Readable, 0x095b_818f_62e0_7f62_u64, 96_948), (BrainKind::Random, 0xda74_7c6f_87cc_4bd4, 3_952)] {
+    // Both were recorded again in stage 3 (Task 12) when a finished consume began to say how much
+    // was used up: the same events in the same number, with that one outcome written differently
+    // (before: readable 0x095b_818f_62e0_7f62, random 0xda74_7c6f_87cc_4bd4).
+    for (brain, hash, events) in [(BrainKind::Readable, 0xb5b6_9096_fce1_4011_u64, 96_948), (BrainKind::Random, 0xee9e_d210_71d9_1527, 3_952)] {
         let mut s = build(1, brain);
         let mut v = VecSink::default();
         s.run_until(Minutes(30 * DAY), &mut v);

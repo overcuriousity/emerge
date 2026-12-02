@@ -42,6 +42,12 @@ fn proposed(terms: Vec<Term>, reply: Reply, edit: impl FnOnce(&mut Catalogue, &m
     (sim, v)
 }
 
+/// What happened under agreements after the start: an agreement the scenario begins with is
+/// reported as made at minute 0, and is left out here.
+fn settled_kinds(v: &VecSink) -> Vec<(u64, AgentId, EventKind)> {
+    kinds(v).into_iter().filter(|(at, _, k)| !(*at == 0 && matches!(k, EventKind::Agreed { .. }))).collect()
+}
+
 fn kinds(v: &VecSink) -> Vec<(u64, AgentId, EventKind)> {
     v.events.iter().filter(|e| matches!(e.kind, EventKind::Agreed { .. } | EventKind::Declined { .. } | EventKind::Kept { .. } | EventKind::Broke { .. } | EventKind::Ended { .. })).map(|e| (e.at.0, e.agent, e.kind.clone())).collect()
 }
@@ -168,7 +174,8 @@ fn pay_per_period() {
     let mut v = VecSink::default();
     sim.run_until(Minutes(6 * DAY), &mut v);
     let id = AgreementId(0);
-    let got: Vec<(u64, EventKind)> = kinds(&v).into_iter().map(|(at, by, k)| {
+    assert!(matches!(kinds(&v)[0], (0, A1, EventKind::Agreed { agreement: AgreementId(0), with: A0, .. })), "the scenario's agreement is told at the start");
+    let got: Vec<(u64, EventKind)> = settled_kinds(&v).into_iter().map(|(at, by, k)| {
         assert_eq!(by, A1);
         (at, k)
     }).collect();
@@ -219,7 +226,7 @@ every_minutes = 1440
         let mut sim = with_scenario(watch, &[(1, plan)]);
         let mut v = VecSink::default();
         sim.run_until(Minutes(DAY), &mut v);
-        kinds(&v).into_iter().map(|(_, _, k)| k).next().unwrap()
+        settled_kinds(&v).into_iter().map(|(_, _, k)| k).next().unwrap()
     };
     let id = AgreementId(0);
     let rest: Vec<Action> = vec![WAIT; 100];

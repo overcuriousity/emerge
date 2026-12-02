@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use colony_core::{
-    ACTION_NAMES, AgentId, Catalogue, ObjectTypeId, Scenario, life_history, map_legend, station_map, AnyBrain, BrainKind, DAY, DecisionRecord, Event, Minutes, Simulation, Sink, Summary, event_json, mean_dissatisfaction,
+    Census, Thresholds, chronicle, parse_thresholds, report_text, ACTION_NAMES, AgentId, Catalogue, ObjectTypeId, Scenario, life_history, map_legend, station_map, AnyBrain, BrainKind, DAY, DecisionRecord, Event, Minutes, Simulation, Sink, Summary, event_json, mean_dissatisfaction,
     parse_catalogue, parse_scenario, parse_settings, scenario_catalogue,
 };
 
@@ -27,6 +27,26 @@ enum Command {
     Story(StoryArgs),
     /// Print the station map of a saved run.
     Map(MapArgs),
+    /// Print the report (labels, exchange, verdict) for an event file.
+    Report(ReportArgs),
+}
+
+#[derive(clap::Args)]
+struct ReportArgs {
+    /// An event file written by `colony run --events`.
+    #[arg(long)]
+    events: PathBuf,
+    /// The scenario the run started from: its founders and what each started with.
+    #[arg(long)]
+    scenario: PathBuf,
+    /// The catalogue; by default the one the scenario names, else data/catalogue.toml.
+    #[arg(long)]
+    catalogue: Option<PathBuf>,
+    #[arg(long, default_value = "data/thresholds.toml")]
+    thresholds: PathBuf,
+    /// Also print one line per death, agreement, broken term, grid failure and arrival.
+    #[arg(long)]
+    chronicle: bool,
 }
 
 #[derive(clap::Args)]
@@ -92,11 +112,15 @@ struct RunArgs {
     /// Print the station map every this many days during the run.
     #[arg(long)]
     map_every: Option<u64>,
+    /// What the report counts as roles, money and a living population.
+    #[arg(long, default_value = "data/thresholds.toml")]
+    thresholds: PathBuf,
 }
 
 /// Keeps the running summary and writes the optional line files.
 struct Output {
     summary: Summary,
+    census: Census,
     events: Option<BufWriter<File>>,
     decisions: Option<BufWriter<File>>,
     write_error: Option<std::io::Error>,
@@ -113,6 +137,7 @@ impl Output {
 impl Sink for Output {
     fn event(&mut self, e: &Event) {
         self.summary.event(e);
+        self.census.event(e);
         if let Some(file) = &mut self.events {
             let result = writeln!(file, "{}", event_json(e));
             self.note(result);
@@ -197,9 +222,82 @@ fn map(args: &MapArgs) -> Result<(), String> {
     Ok(())
 }
 
+fn thresholds(path: &Path) -> Result<Thresholds, String> {
+    parse_thresholds(&read(path)?).map_err(|e| format!("{} ({})", e, path.display()))
+}
+
+fn report(args: &ReportArgs) -> Result<(), String> {
+    let (cat, scenario) = load_scenario(&args.scenario, &args.catalogue)?;
+    let limits = thresholds(&args.thresholds)?;
+    let text = read(&args.events)?;
+    let mut census = Census::new(&cat, scenario.agents);
+    for agent in 0..scenario.agents {
+        for (good, qty) in &scenario.endowment {
+            census.start_with(AgentId(agent), *good, *qty);
+        }
+    }
+    let mut events = Vec::new();
+    let mut now = Minutes(0);
+    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        let e = serde_json::from_str::<Event>(line).map_err(|e| format!("{} line {}: {e}", args.events.display(), n + 1))?;
+        census.event(&e);
+        now = now.max(e.at);
+        if args.chronicle {
+            events.push(e);
+        }
+    }
+    println!("report at day {}", now.0 / DAY);
+    for line in report_text(&census.report(now, &limits), &cat) {
+        println!("{line}");
+    }
+    if args.chronicle {
+        println!("chronicle");
+        for line in chronicle(&events, &cat) {
+            println!("  {line}");
+        }
+    }
+    Ok(())
+}
+
+/// What the events cannot show, read from the world as it stands: who holds how much, how full
+/// the needs are, and the state of what everyone shares.
+fn print_world(sim: &Simulation) {
+    let w = &sim.world;
+    let mut held: Vec<f64> = w.agents.iter().filter(|a| a.alive).map(|a| a.holdings.iter().map(|q| q.as_f64()).sum()).collect();
+    held.sort_by(f64::total_cmp);
+    if held.is_empty() {
+        println!("holdings         nobody is alive");
+    } else {
+        let at = |share: f64| held[((held.len() - 1) as f64 * share).round() as usize];
+        println!("holdings         units held per living agent: least {:.1}, quarter {:.1}, median {:.1}, three quarters {:.1}, most {:.1}", at(0.0), at(0.25), at(0.5), at(0.75), at(1.0));
+        let fills: Vec<String> = w
+            .catalogue
+            .needs
+            .iter()
+            .enumerate()
+            .map(|(n, def)| format!("{} {:.2}", def.key, w.agents.iter().filter(|a| a.alive).map(|a| a.needs.fill[n]).sum::<f64>() / held.len() as f64))
+            .collect();
+        println!("needs            mean fill of the living: {}", fills.join(", "));
+    }
+    if !w.objects.is_empty() {
+        let air: Vec<String> = w.air.iter().enumerate().filter(|(_, q)| q.as_f64() > 0.0).map(|(g, q)| format!("{} {:.1}", w.catalogue.goods[g].key, q.as_f64())).collect();
+        let worst = w.objects.iter().filter(|o| !w.catalogue.objects[o.kind.index()].processes.is_empty()).map(|o| o.condition).fold(f64::INFINITY, f64::min);
+        let worst = if worst.is_finite() { format!("{worst:.2}") } else { "no machines".to_string() };
+        println!("shared           air: {}; grid {}; lowest machine condition {worst}", if air.is_empty() { "empty".to_string() } else { air.join(", ") }, if w.grid_up { "up" } else { "down" });
+    }
+}
+
 fn run(args: &RunArgs) -> Result<(), String> {
     let mut sim = build(args)?;
-    let mut out = Output { summary: Summary::default(), events: create(&args.events)?, decisions: create(&args.decisions)?, write_error: None };
+    let limits = thresholds(&args.thresholds)?;
+    // What everyone holds now is what they start with, as far as the census is concerned.
+    let mut census = Census::new(&sim.world.catalogue, sim.world.agents.len() as u32);
+    for agent in &sim.world.agents {
+        for (g, qty) in agent.holdings.iter().enumerate() {
+            census.start_with(agent.id, colony_core::GoodId(g as u16), *qty);
+        }
+    }
+    let mut out = Output { summary: Summary::default(), census, events: create(&args.events)?, decisions: create(&args.decisions)?, write_error: None };
 
     let from = sim.world.now;
     let until = Minutes(from.0.saturating_add(args.days.saturating_mul(DAY)));
@@ -229,6 +327,11 @@ fn run(args: &RunArgs) -> Result<(), String> {
     }
 
     print_summary(&sim, &out.summary, args, from, seconds);
+    print_world(&sim);
+    println!("report");
+    for line in report_text(&out.census.report(sim.world.now, &limits), &sim.world.catalogue) {
+        println!("  {line}");
+    }
     // A run whose goods do not add up is a failed run, so that sweeps can tell by the exit status.
     sim.world.check_conservation().map_err(|e| format!("goods are not conserved: {e}"))
 }
@@ -289,6 +392,7 @@ fn main() -> ExitCode {
         Command::Run(args) => run(&args),
         Command::Story(args) => story(&args),
         Command::Map(args) => map(&args),
+        Command::Report(args) => report(&args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
