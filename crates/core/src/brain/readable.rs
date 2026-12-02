@@ -8,9 +8,9 @@ use crate::action::Action;
 use crate::brain::valuation::Beliefs;
 use crate::brain::{Brain, Choice, Observation};
 use crate::brain::model::{forecast, offered, options};
-use crate::brain::valuation::{RouteMemo, distress, potential_tiers_with, presses, standing_tiers};
+use crate::brain::valuation::{RouteMemo, distress, estate, potential_tiers_with, presses, standing_tiers};
 use crate::data::{Catalogue, RoutineDef, Settings, StepDef};
-use crate::units::{Minutes, NeedId, ObjectId, ObjectTypeId};
+use crate::units::{Minutes, NeedId, ObjectId, ObjectTypeId, Qty};
 use crate::world::SimRng;
 
 /// How many steps ahead an agent of this IQ looks.
@@ -43,8 +43,27 @@ pub fn standing_of(o: &Observation, cat: &Catalogue, s: &Settings) -> f64 {
 
 /// As [`standing_of`], with a memo of routes shared by the forecasts of one search.
 fn standing_with(o: &Observation, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> f64 {
-    let (direct, tiers) = potential_tiers_with(&o.holdings, o, cat, s, memo);
-    standing_tiers(&o.needs, &direct, &tiers, o.stress, cat, s)
+    // What it holds, and what it has elsewhere: its own goods in things it sees, and its machines.
+    let standing = if s.owned_value_share > 0.0 || s.durable_share > 0.0 {
+        let having: Vec<Qty> = o.holdings.iter().zip(estate(o, cat, s)).map(|(held, more)| held.saturating_add(Qty::from_f64(more))).collect();
+        let (direct, tiers) = potential_tiers_with(&having, o, cat, s, memo);
+        standing_tiers(&o.needs, &direct, &tiers, o.stress, cat, s)
+    } else {
+        let (direct, tiers) = potential_tiers_with(&o.holdings, o, cat, s, memo);
+        standing_tiers(&o.needs, &direct, &tiers, o.stress, cat, s)
+    };
+    // Health counts like a need: what is lost of it, raised to the urgency exponent.
+    if s.health_weight > 0.0 { standing - s.health_weight * (1.0 - o.health).clamp(0.0, 1.0).powf(s.urgency_exponent) } else { standing }
+}
+
+/// How a state looks to the agent: how well off it would be after doing nothing more for
+/// `foresight_minutes` from it. What a step sets going (a machine fed, a room left) then counts
+/// for the step. With no foresight, the state as it stands.
+fn outlook(o: &Observation, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> f64 {
+    if s.foresight_minutes == 0 {
+        return standing_with(o, cat, s, memo);
+    }
+    standing_with(&forecast(o, &Action::Wait { minutes: s.foresight_minutes }, cat, s), cat, s, memo)
 }
 
 /// What one step gained: how much better off `next` is than having done nothing for the same time
@@ -57,10 +76,10 @@ fn step_gain(prev: &Observation, next: &Observation, next_standing: f64, cat: &C
 /// How well off the agent would be after doing nothing for `minutes` from `prev`.
 fn idle_standing(prev: &Observation, minutes: u64, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> f64 {
     if minutes == 0 {
-        return standing_with(prev, cat, s, memo);
+        return outlook(prev, cat, s, memo);
     }
     let idle = forecast(prev, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s);
-    standing_with(&idle, cat, s, memo)
+    outlook(&idle, cat, s, memo)
 }
 
 /// The gain per minute along a sequence of states, one per step and the last after it: each step
@@ -73,7 +92,7 @@ pub fn rate_along(states: &[Observation], cat: &Catalogue, s: &Settings) -> f64 
     if minutes == 0 {
         return 0.0;
     }
-    let gain: f64 = states.windows(2).map(|w| step_gain(&w[0], &w[1], standing_of(&w[1], cat, s), cat, s)).sum();
+    let gain: f64 = states.windows(2).map(|w| step_gain(&w[0], &w[1], outlook(&w[1], cat, s, None), cat, s)).sum();
     gain / minutes as f64
 }
 
@@ -165,7 +184,13 @@ pub fn search(obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Set
                     standing
                 }
             };
-            let gain = gain_so_far + (standing_with(&next, cat, s, Some(&mut memo)) - baseline);
+            let step_gain = outlook(&next, cat, s, Some(&mut memo)) - baseline;
+            // A step that leaves exactly what idling would is waiting by another name, and waiting
+            // is not searched: idling first makes whatever follows score better, for nothing.
+            if s.worth_doing_rate > 0.0 && step_gain == 0.0 && minutes > 0 && next == forecast(state, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s) {
+                continue;
+            }
+            let gain = gain_so_far + step_gain;
             let minutes = next.now.0.saturating_sub(obs.now.0);
             let rate = if minutes == 0 { 0.0 } else { gain / minutes as f64 } * (1.0 + noise.sample(rng));
             let mut actions = from.to_vec();
@@ -535,7 +560,8 @@ impl Brain for ReadableBrain {
         // Good enough beats best: keep the habit while it serves and nothing is pressing.
         // A remembered routine counts only if every step can be done and it is expected to gain
         // something now. What it earned in the past says nothing if the need it served is met.
-        let can_do = |r: &Routine| expected_rate(&r.actions, obs, candidates, &self.catalogue, s).is_some_and(|rate| rate > 0.0);
+        // A move worth nothing is not made: a routine counts only if it is expected to gain more than that.
+        let can_do = |r: &Routine| expected_rate(&r.actions, obs, candidates, &self.catalogue, s).is_some_and(|rate| rate > s.worth_doing_rate);
         let pressed = self.pressing(obs).iter().any(|p| *p);
         if let Some(habit) = self.last.and_then(|i| self.routines.get(i))
             && !pressed
@@ -552,7 +578,7 @@ impl Brain for ReadableBrain {
         let known = self.routines.iter().filter(|r| can_do(r)).max_by(|a, b| a.mean_rate.total_cmp(&b.mean_rate));
         // Nothing found or remembered is better than doing nothing: do nothing.
         let best = known.map_or(found.rate, |r| r.mean_rate.max(found.rate));
-        if best <= 0.0 {
+        if best <= s.worth_doing_rate {
             let wait = candidates.iter().copied().find(|a| matches!(a, Action::Wait { .. })).unwrap_or(Action::Wait { minutes: s.wait_minutes });
             self.made.idle += 1;
             return Choice::Plan(vec![wait]);

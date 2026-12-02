@@ -134,3 +134,18 @@ agreements_shown = 8
 # Refrain terms and terms conditional on events belong to stage 4.
 terms_refrain = false
 terms_conditional = false
+
+# What an agent counts when it judges how well off it is, beyond its needs and what it holds.
+# Health: the weight of lost health, raised to the urgency exponent like a need.
+health_weight = 4.0
+# What is one's own but not in hand (in things one sees, on the floor of one's room) counts at
+# this share of holding it.
+owned_value_share = 0.25
+# A machine one owns counts as this share of what it would make over its remaining life, up to
+# this many days.
+durable_horizon_days = 30.0
+durable_share = 0.05
+# Foresight: a state is judged by where doing nothing for this many minutes more would leave the
+# agent, so that what a step does for later (air from water put in now) counts for the step.
+# Zero judges each state as it stands.
+foresight_minutes = 480

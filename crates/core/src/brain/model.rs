@@ -11,6 +11,16 @@ use crate::object::ObjectTypeDef;
 use crate::units::{DAY, GoodId, HOUR, Minutes, NO_ROOM, NeedId, ObjectId, Qty, RecipeId};
 use crate::world::{ambient_fill_from, reserve_fill_net};
 
+/// What a talk or a gift is expected to do for the needs met by company. The forecast counts the
+/// other as well thought of; how much the brain really thinks of them is its own to weigh.
+fn company(needs: &mut Needs, cat: &Catalogue) {
+    for (i, def) in cat.needs.iter().enumerate() {
+        if def.social_fill > 0.0 {
+            needs.add(NeedId(i as u16), def.social_fill);
+        }
+    }
+}
+
 /// Adds to what is one's own of a good, where the observation carries that at all.
 fn own_more(own: &mut [Qty], good: GoodId, qty: Qty) {
     if let Some(slot) = own.get_mut(good.index()) {
@@ -184,6 +194,17 @@ fn settle(view: &mut ObjectView, def: &ObjectTypeDef, cat: &Catalogue, to: Minut
         if time < p.minutes as u64 {
             view.progress = time as u32;
             return;
+        }
+        // A run wears the machine: by the time it takes, and by the damage it risks, as expected.
+        // A machine worn out on the way does not finish the run.
+        let wear = def.wear_per_day * p.minutes as f64 / DAY as f64 + p.damage_chance * p.damage;
+        if wear > 0.0 {
+            if view.condition - wear <= 1e-9 {
+                view.condition = 0.0;
+                view.progress = 0;
+                return;
+            }
+            view.condition -= wear;
         }
         time -= p.minutes as u64;
         for (g, q) in &p.inputs {
@@ -497,9 +518,32 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 if let Some(slot) = person.carrying.get_mut(good.index()) {
                     *slot = slot.saturating_add(given);
                 }
+                company(&mut needs, cat);
             }
         }
-        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } | Action::Attack { .. } | Action::Observe { .. } | Action::Talk { .. } | Action::Agree { .. } => {}
+        Action::Talk { to, .. } => {
+            if out.people.iter().any(|p| p.id == to) {
+                company(&mut needs, cat);
+            }
+        }
+        Action::Attack { target } => {
+            // The injury is expected at the chance of a hit. A target expected to die leaves what
+            // it carries on the floor.
+            if let Some(k) = out.people.iter().position(|p| p.id == target) {
+                let weapon = obs.holdings.iter().zip(&cat.goods).filter(|(held, _)| **held >= Qty::UNIT).map(|(_, def)| def.attack).fold(0.0, f64::max);
+                let person = &mut out.people[k];
+                person.health -= s.attack_injury * (1.0 + weapon) * s.attack_hit_chance;
+                if person.health <= 0.0 {
+                    let dead = out.people.remove(k);
+                    if out.room.is_some() {
+                        for (slot, q) in out.floor.iter_mut().zip(dead.carrying) {
+                            *slot = slot.saturating_add(q);
+                        }
+                    }
+                }
+            }
+        }
+        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } | Action::Observe { .. } | Action::Agree { .. } => {}
     }
 
     pass_time(&mut out, &mut needs, obs.now, cat, s);

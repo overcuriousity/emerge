@@ -110,6 +110,11 @@ pub struct Settings {
     pub agreements_shown: usize,
     pub terms_refrain: bool,
     pub terms_conditional: bool,
+    pub health_weight: f64,
+    pub owned_value_share: f64,
+    pub durable_horizon_days: f64,
+    pub durable_share: f64,
+    pub foresight_minutes: u32,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -166,6 +171,10 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("threat_wealth_gain", s.threat_wealth_gain),
         ("threat_wealth_units", s.threat_wealth_units),
         ("skill_gain_per_observation", s.skill_gain_per_observation),
+        ("health_weight", s.health_weight),
+        ("owned_value_share", s.owned_value_share),
+        ("durable_horizon_days", s.durable_horizon_days),
+        ("durable_share", s.durable_share),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {

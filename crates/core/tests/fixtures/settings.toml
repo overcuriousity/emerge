@@ -132,3 +132,10 @@ agreements_shown = 8
 # Refrain terms and terms conditional on events belong to stage 4.
 terms_refrain = false
 terms_conditional = false
+
+# Off in the frozen fixture, so that stage 1 and 2 tests keep their numbers.
+health_weight = 0.0
+owned_value_share = 0.0
+durable_horizon_days = 30.0
+durable_share = 0.0
+foresight_minutes = 0

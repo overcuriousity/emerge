@@ -312,6 +312,41 @@ fn routes(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) ->
     best
 }
 
+/// What an agent has that is not in its hands, in units per good: `owned_value_share` of what is
+/// its own in the things it sees and on the floor of its room; and, for each machine it owns
+/// that still works, `durable_share` of what it would make in the days it has left, up to
+/// `durable_horizon_days`. Its days left are its condition over what a day of running wears it:
+/// the wear, and the damage its runs risk.
+pub fn estate(obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<f64> {
+    let mut units = vec![0.0; cat.goods.len()];
+    if s.owned_value_share > 0.0 {
+        let own_elsewhere = obs.objects.iter().map(|v| &v.own).chain(std::iter::once(&obs.floor_own));
+        for own in own_elsewhere {
+            for (u, q) in units.iter_mut().zip(own) {
+                *u += s.owned_value_share * q.as_f64();
+            }
+        }
+    }
+    if s.durable_share > 0.0 {
+        for v in obs.objects.iter().filter(|v| v.mine && v.condition > 0.0) {
+            let def = &cat.objects[v.kind.index()];
+            let cycle: f64 = def.processes.iter().map(|p| p.minutes as f64).sum();
+            if cycle <= 0.0 {
+                continue;
+            }
+            let cycles_a_day = crate::units::DAY as f64 / cycle;
+            let wear_a_day = def.wear_per_day + cycles_a_day * def.processes.iter().map(|p| p.damage_chance * p.damage).sum::<f64>();
+            let days = if wear_a_day > 0.0 { (v.condition / wear_a_day).min(s.durable_horizon_days) } else { s.durable_horizon_days };
+            for p in &def.processes {
+                for (g, q) in p.outputs.iter().filter(|(g, _)| !def.vents_to_air.contains(g)) {
+                    units[g.index()] += s.durable_share * q.as_f64() * cycles_a_day * days;
+                }
+            }
+        }
+    }
+    units
+}
+
 /// Dissatisfaction as a share of the worst possible, 0 (content) to 1 (every need empty).
 pub fn distress(needs: &[f64], cat: &Catalogue, s: &Settings) -> f64 {
     let worst: f64 = (0..needs.len()).map(|i| need_weight(cat, s, NeedId(i as u16))).sum();
