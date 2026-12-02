@@ -61,6 +61,9 @@ pub struct Settings {
     pub noise_iq_scale: f64,
     pub noise_min: f64,
     pub noise_max: f64,
+    /// Whether an error of estimate can only misjudge how much, never whether: a loss is not taken
+    /// for a gain. Off, an error beyond the whole estimate turns its sign, as in stages 1 and 2.
+    pub noise_keeps_sign: bool,
     pub risk_caution_base: f64,
     pub held_value_share: f64,
     pub trait_mean: f64,

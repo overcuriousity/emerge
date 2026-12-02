@@ -208,7 +208,8 @@ pub fn search_with(obs: &Observation, candidates: &[Action], cat: &Catalogue, s:
             }
             let gain = gain_so_far + step_gain;
             let minutes = next.now.0.saturating_sub(obs.now.0);
-            let rate = if minutes == 0 { 0.0 } else { gain / minutes as f64 } * (1.0 + noise.sample(rng));
+            // The error misjudges how much, never whether: it cannot make a loss look like a gain.
+            let rate = if minutes == 0 { 0.0 } else { gain / minutes as f64 } * { let factor = 1.0 + noise.sample(rng); if s.noise_keeps_sign { factor.max(0.0) } else { factor } };
             let mut actions = from.to_vec();
             actions.push(*step);
             out.push(Node { actions, state: next, gain, rate, found });
@@ -330,6 +331,22 @@ mod tests {
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].actions, vec![Action::Wait { minutes: 30 }]);
         assert_eq!(r[0].rate, 0.0);
+    }
+
+    /// An error of estimate misjudges how much, never whether: a loss is not taken for a gain.
+    #[test]
+    fn an_estimate_error_never_turns_a_loss_into_a_gain() {
+        let (cat, mut s) = (catalogue(), settings());
+        s.noise_keeps_sign = true;
+        let mut o = obs();
+        o.traits.iq = 60.0;
+        let c = options(&o, &cat, &s);
+        // Every step costs more than anything gains.
+        let dear = |_: &Observation, _: &Action| 1000.0;
+        for k in 0..300u64 {
+            let best = &search_with(&o, &c, &cat, &s, &mut rng(k), None, &dear)[0];
+            assert!(best.rate <= 0.0, "seed {k}: {:?} at {}", best.actions, best.rate);
+        }
     }
 
     #[test]
