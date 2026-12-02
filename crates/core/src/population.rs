@@ -8,7 +8,7 @@ use crate::world::{Place, SimRng, World};
 pub const IMMIGRATION: AgentId = AgentId(u32::MAX - 1);
 
 /// Whether one more can come now: the living are below the limit, there is a place free to sleep,
-/// and food to spare.
+/// air to breathe and food to spare.
 pub fn room_for_one(w: &World, im: &Immigration) -> bool {
     let living = w.agents.iter().filter(|a| a.alive).count() as u64;
     if living >= im.limit as u64 {
@@ -17,6 +17,14 @@ pub fn room_for_one(w: &World, im: &Immigration) -> bool {
     // A place free: the things that fill a need hold more users than there are people.
     let places: u64 = w.objects.iter().map(|o| &w.catalogue.objects[o.kind.index()]).filter(|def| !def.need_effects.is_empty()).map(|def| def.users as u64).sum();
     if places <= living {
+        return false;
+    }
+    // Air to breathe: what the air holds would last everyone, the newcomer too, as long as the food must.
+    let air_lasts = w.catalogue.needs.iter().all(|def| match (def.kind, def.good) {
+        (NeedKind::Ambient, Some(g)) => w.air[g.index()].as_f64() >= (living + 1) as f64 * def.per_agent_per_day.as_f64() * im.spare_food_days,
+        _ => true,
+    });
+    if !air_lasts {
         return false;
     }
     // Food to spare: what lies in things and on floors, to be taken, would fill every need that

@@ -1,17 +1,19 @@
-# The founders: 40 agents in a small station (spec section 11, "founders who know how to survive").
+# The founders: 20 agents in a small station (spec section 11, "founders who know how to survive").
 # Agents 0-11 own a private room each with a bed and a shelf; agents 0-5 also own the farm machines.
-# The other 28 own nothing: they sleep in the dormitory or on the floor and eat paste.
+# The other 8 own nothing: they sleep in the dormitory or on the floor and eat paste.
 # The air machine and the generator are agent 6's, the six solar panels agent 7's; everyone else has
 # agreed to give each a little water a day for the air and the power (spec section 11).
 # The recycler, the probe, the benches, the dispenser, the toilets, the seats, the dormitory and the
 # hallways are common: nobody's.
+# Twenty people for twenty beds and four seats (the owner's ruling of Dec 2: no more people than
+# places); until then there were forty, with twice the common stocks and air.
 catalogue = "data/station-catalogue.toml"
 
-agents = 40
+agents = 20
 start_fill = 0.8
 known_recipes = ["cook", "melt", "make_parts", "make_electronic_parts"]
 endowment = [{ good = "water", qty = 2.0 }, { good = "plants", qty = 2.0 }]
-air = [{ good = "oxygen", qty = 40.0 }]
+air = [{ good = "oxygen", qty = 20.0 }]
 # Owners start in their rooms, everyone else in the hallway.
 agent_start = [{ x = 1, y = 2 }, { x = 4, y = 2 }, { x = 7, y = 2 }, { x = 10, y = 2 }, { x = 13, y = 2 }, { x = 16, y = 2 }, { x = 19, y = 2 }, { x = 22, y = 2 }, { x = 25, y = 2 }, { x = 28, y = 2 }, { x = 31, y = 2 }, { x = 34, y = 2 }, { x = 1, y = 6 }, { x = 2, y = 7 }, { x = 3, y = 6 }, { x = 4, y = 7 }, { x = 5, y = 6 }, { x = 6, y = 7 }, { x = 7, y = 6 }, { x = 8, y = 7 }, { x = 9, y = 6 }, { x = 10, y = 7 }, { x = 11, y = 6 }, { x = 12, y = 7 }, { x = 13, y = 6 }, { x = 14, y = 7 }, { x = 15, y = 6 }, { x = 16, y = 7 }, { x = 17, y = 6 }, { x = 18, y = 7 }, { x = 19, y = 6 }, { x = 20, y = 7 }, { x = 21, y = 6 }, { x = 22, y = 7 }, { x = 23, y = 6 }, { x = 24, y = 7 }, { x = 25, y = 6 }, { x = 26, y = 7 }, { x = 27, y = 6 }, { x = 28, y = 7 }]
 map = '''
@@ -253,27 +255,27 @@ pos = { x = 5, y = 14 }
 [[object]]
 kind = "shelf"
 pos = { x = 8, y = 12 }
-stored = [{ good = "water", qty = 200.0 }]
+stored = [{ good = "water", qty = 100.0 }]
 
 [[object]]
 kind = "shelf"
 pos = { x = 8, y = 14 }
-stored = [{ good = "water", qty = 200.0 }]
+stored = [{ good = "water", qty = 100.0 }]
 
 [[object]]
 kind = "shelf"
 pos = { x = 8, y = 16 }
-stored = [{ good = "plants", qty = 100.0 }]
+stored = [{ good = "plants", qty = 50.0 }]
 
 [[object]]
 kind = "shelf"
 pos = { x = 8, y = 18 }
-stored = [{ good = "water", qty = 200.0 }]
+stored = [{ good = "water", qty = 100.0 }]
 
 [[object]]
 kind = "shelf"
 pos = { x = 8, y = 20 }
-stored = [{ good = "water", qty = 200.0 }]
+stored = [{ good = "water", qty = 100.0 }]
 
 [[object]]
 kind = "solar_panel"
@@ -338,7 +340,7 @@ pos = { x = 21, y = 10 }
 [[object]]
 kind = "shelf"
 pos = { x = 19, y = 14 }
-stored = [{ good = "parts", qty = 10.0 }]
+stored = [{ good = "parts", qty = 5.0 }]
 
 [[object]]
 kind = "hydroponics"

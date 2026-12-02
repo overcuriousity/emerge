@@ -434,6 +434,18 @@ fn an_immigrant_arrives_when_there_is_room_and_food() {
     }
 }
 
+/// Found in stage 3: newcomers kept arriving in a station whose air was gone, and died within the day.
+#[test]
+fn nobody_comes_where_there_is_no_air() {
+    let mut sim = social_with_plans(&[], |cat, sc, s| {
+        with_immigration(5, false)(cat, sc, s);
+        // Five people breathe 2.5 units a day: one unit is not half a day for them.
+        sc.air = vec![(cat.good("oxygen").unwrap(), Qty::units(1))];
+    });
+    sim.run_until(Minutes(DAY), &mut NullSink);
+    assert_eq!(sim.world.agents.len(), 4);
+}
+
 #[test]
 fn nobody_comes_without_a_free_place_to_sleep() {
     // The fixture's one bed is not more than its four people.

@@ -24,7 +24,7 @@ fn days_lived(sim: &Simulation, sum: &Summary) -> u64 {
 fn the_station_keeps_most_founders_alive_for_two_years() {
     for seed in 1..=3 {
         let (sim, sum) = run(seed, BrainKind::Readable, 730);
-        assert!(sim.alive() >= 36, "seed {seed}: {} alive, deaths {:?}", sim.alive(), sum.deaths);
+        assert!(sim.alive() >= 18, "seed {seed}: {} alive, deaths {:?}", sim.alive(), sum.deaths);
         assert_eq!(sim.world.check_conservation(), Ok(()));
     }
 }
@@ -197,10 +197,10 @@ fn the_station_has_owners_contributions_and_immigration() {
         assert!(owner_of(common).iter().all(|o| o.is_none()), "{common}");
     }
     // Everyone else gives each of the two a little water a day.
-    assert_eq!(w.in_force.len(), 39 + 39);
+    assert_eq!(w.in_force.len(), 19 + 19);
     for (b, qty) in [(6, 0.25), (7, 0.1)] {
         let with: Vec<&Agreement> = w.agreements.iter().filter(|a| a.parties[1] == AgentId(b)).collect();
-        assert_eq!(with.len(), 39);
+        assert_eq!(with.len(), 19);
         assert!(with.iter().all(|a| a.terms.len() == 1 && a.terms[0].by == a.parties[0] && a.parties[0] != AgentId(b) && a.ends.is_none()));
         let water = good(&w.catalogue, "water");
         assert!(with.iter().all(|a| matches!(&a.terms[0].duty, Duty::Perform(d) if d.good == Some(water) && d.qty == Qty::from_f64(qty) && d.toward == Some(AgentId(b)))));
@@ -219,8 +219,8 @@ fn the_station_has_owners_contributions_and_immigration() {
 fn the_station_still_lives_with_owners_and_contributions() {
     for seed in 1..=3 {
         let (sim, sum) = run(seed, BrainKind::Readable, 730);
-        let founders = sim.world.agents.iter().take(40).filter(|a| a.alive).count();
-        assert!(founders >= 36, "seed {seed}: {founders} founders alive of 40 ({} people in all), deaths {:?}", sim.alive(), sum.deaths.len());
+        let founders = sim.world.agents.iter().take(20).filter(|a| a.alive).count();
+        assert!(founders >= 18, "seed {seed}: {founders} founders alive of 20 ({} people in all), deaths {:?}", sim.alive(), sum.deaths.len());
         assert_eq!(sim.world.check_conservation(), Ok(()));
     }
 }
