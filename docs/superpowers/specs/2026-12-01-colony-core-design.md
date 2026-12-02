@@ -459,3 +459,21 @@ Stage 2 (the station) is built on branch `stage-2`. Details, every ruling with i
 - Balancing the station's water.
 - Agents still do not maintain or switch machines (`Repair` is not valued, `Operate` is not offered).
 - The isolated test of paying for air (section 14, stage 2) moved to stage 3.
+
+## 18. Decided while building stage 3
+
+Decisions of the owner, in the order they were made. What was built and measured is in `docs/superpowers/stage-3-findings.md` when that is written.
+
+- **Knowledge can die out (decided).** Routines a scenario gives are not permanent. An untried one fades; if the only agent who knew how to do something dies, it has to be found again.
+- **The probe and the air machine are common and fragile (decided).** Both can be damaged by chance. That everyone dies when they break is meant to be found out and prevented by the agents, not by the data.
+- **Dirt is unpleasant, not lethal (decided).** Fouling waste will later be told apart from ordinary dirt.
+- **Setting down for something more important (decided).** An agent can drop what it carries when there is something more important to pick up.
+- **Becoming good at something pays (decided).** Skill gained by practice must raise what an agent makes by enough that doing one thing a lot, and exchanging the surplus, leaves it better off than supplying itself. This is a property of the physics, tested in isolation before any run is read for occupations or money. No money, trade or occupation is named in the code for it (rule 1 stands).
+- **Trying things is bounded by expected harm (decided).** A random trial is not drawn evenly over everything possible: what the agent expects to hurt badly it does not try. How much harm it will risk depends on its stress, IQ and related traits.
+- **The look-ahead reaches as far as what is at stake (decided).** Not a fixed number of hours: as far as the shortest runway among the stocks life depends on.
+- **Emergence is claimed only with ablations (decided).** A result on exchange, money or roles is reported beside runs with each built-in social motive (scruples, the steps of trust, the need to belong, the rule for drafting offers) switched off or halved.
+- **The readable brain may know the physics (decided).** Rule 3 (agents know only what they saw or were told) does not cover how the world works for this brain: it is born with a model of it, as the neural brain will be trained before use. Rule 3 covers what happened and who did it.
+- **Population (decided).** Newcomers need breathable air as well as a bed and food. The station starts with no more people than it has places, or beds can be made; runs may use fewer agents so that sweeps are feasible.
+- **Pinned histories are renewed (decided).** At the end of stage 3 the stage 1 history is pinned again with the fixes on, and the settings that exist only to keep old defects in the frozen test settings are removed.
+
+Open with the owner: how consequences that come later are linked to what caused them (section 9), and what counts as surviving well enough to read a run (section 12).
