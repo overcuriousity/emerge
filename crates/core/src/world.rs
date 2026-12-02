@@ -679,8 +679,8 @@ impl World {
 
     /// The objects an agent knows of, with the length of the path to each: per object type, the
     /// `objects_per_type_seen` nearest it can reach that are its own or nobody's, and as many of
-    /// the nearest that are someone else's, by path length, ties by ID; and if none of its own or
-    /// nobody's so listed holds anything, the nearest of them that does. (Counting them together
+    /// the nearest that are someone else's, by path length, ties by ID; and for every good, the
+    /// nearest of its own or nobody's that holds some of it. (Counting them together
     /// hid the common store behind other people's shelves: traced in stage 3, people died of
     /// thirst not knowing of 400 units of water.) Listed by ID. Both what a brain is shown and
     /// what it is offered are drawn from this.
@@ -699,29 +699,28 @@ impl World {
         let mut out = Vec::new();
         let mut taken = 0;
         let mut group = None;
-        // Whether one with something in it has been listed for the group, and the nearest such
-        // beyond those listed, if not.
-        let mut stocked = false;
-        let holds = |id: ObjectId| {
-            let o = &self.objects[id.index()];
-            o.stored.iter().chain(&o.outputs).any(|q| *q > Qty::ZERO)
-        };
+        // Which goods the things listed for the group so far hold (to be taken: stored or made).
+        let goods = self.catalogue.goods.len();
+        let mut covered = vec![false; goods];
         for (k, others, d, id) in near {
             if group != Some((k, others)) {
                 group = Some((k, others));
                 taken = 0;
-                stocked = false;
+                covered.iter_mut().for_each(|c| *c = false);
             }
-            if taken < self.settings.objects_per_type_seen {
+            let o = &self.objects[id.index()];
+            let holds = |g: usize| o.stored[g] > Qty::ZERO || o.outputs[g] > Qty::ZERO;
+            // Besides the nearest few: the nearest place, among one's own and nobody's, where each
+            // good is to be had. People know where the store that still has water is, not only
+            // the nearest shelves. (Traced in stage 3: 200 units of water stood untouched on the
+            // two common shelves beyond the two nearest, which held none, while people died of thirst.)
+            let news = !others && (0..goods).any(|g| holds(g) && !covered[g]);
+            if taken < self.settings.objects_per_type_seen || news {
                 out.push((id, d));
                 taken += 1;
-                stocked |= holds(id);
-            } else if !stocked && !others && holds(id) {
-                // People know where the store that still has something is, not only the nearest
-                // shelves: traced in stage 3, 200 units of water stood untouched on the two
-                // common shelves beyond the two nearest, which were empty, while people died of thirst.
-                out.push((id, d));
-                stocked = true;
+                for (g, c) in covered.iter_mut().enumerate() {
+                    *c |= holds(g);
+                }
             }
         }
         out.sort_by_key(|(id, _)| *id);
