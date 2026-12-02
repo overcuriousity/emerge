@@ -398,7 +398,7 @@ impl Brain for AnyBrain {
 }
 
 /// Which kind of brain a new simulation gives its agents.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BrainKind {
     Random,
     Readable,

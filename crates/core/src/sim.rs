@@ -12,7 +12,8 @@ use crate::brain::{AnyBrain, Brain, BrainKind, Choice, Observation, RandomBrain,
 use crate::data::{Catalogue, Scenario, Settings};
 use crate::event::{DecisionRecord, Event, EventKind, Sink};
 use crate::station::Pos;
-use crate::units::{AgentId, Minutes};
+use crate::population::IMMIGRATION;
+use crate::units::{AgentId, DAY, Minutes};
 use crate::world::{SimRng, World};
 
 /// Where one agent stands in carrying out its last choice.
@@ -65,29 +66,31 @@ pub struct Simulation {
     courses: Vec<Course>,
     rng: SimRng,
     queue: BinaryHeap<Wake>,
+    /// Who may come later and what they are given; none for a closed world.
+    #[serde(default)]
+    newcomers: Option<Newcomers>,
+}
+
+/// What the simulation keeps of the scenario for those who arrive later.
+#[derive(Clone, Serialize, Deserialize)]
+struct Newcomers {
+    immigration: crate::data::Immigration,
+    /// The routines the scenario gives everyone.
+    routines: Vec<crate::data::RoutineDef>,
+    /// The kind of brain the run gives its agents.
+    brain: BrainKind,
 }
 
 impl Simulation {
     pub fn new(settings: Settings, catalogue: Catalogue, scenario: &Scenario, seed: u64, brain: BrainKind) -> Simulation {
         let mut rng = SimRng::seed_from_u64(seed);
         let world = World::new(settings, catalogue, scenario, &mut rng);
-        let brains: Vec<AnyBrain> = world
-            .agents
-            .iter()
-            .map(|_| match brain {
-                BrainKind::Random => AnyBrain::Random(RandomBrain),
-                BrainKind::Readable => AnyBrain::Readable(Box::new(ReadableBrain::new(&world.catalogue, &world.settings))),
+        let brains: Vec<AnyBrain> = (0..world.agents.len() as u32)
+            .map(|i| {
+                let known: Vec<crate::data::RoutineDef> = scenario.routines.iter().filter(|r| r.agents.as_ref().is_none_or(|list| list.contains(&i))).cloned().collect();
+                fresh_brain(brain, &world, AgentId(i), &known)
             })
             .collect();
-        let mut brains = brains;
-        for (i, brain) in brains.iter_mut().enumerate() {
-            if let AnyBrain::Readable(b) = brain {
-                let known: Vec<crate::data::RoutineDef> = scenario.routines.iter().filter(|r| r.agents.as_ref().is_none_or(|list| list.contains(&(i as u32)))).cloned().collect();
-                if !known.is_empty() {
-                    b.seed(&known, &observe(&world, AgentId(i as u32)));
-                }
-            }
-        }
         let courses = vec![Course::default(); world.agents.len()];
         let mut queue = BinaryHeap::with_capacity(world.agents.len());
         for agent in &world.agents {
@@ -97,7 +100,12 @@ impl Simulation {
         if !world.objects.is_empty() {
             queue.push(Reverse((Minutes(0), rng.random::<u64>(), INFRASTRUCTURE)));
         }
-        Simulation { world, brains, courses, rng, queue }
+        // A world nobody comes to draws nothing for it, and its history stays as it was.
+        let newcomers = scenario.immigration.clone().map(|immigration| {
+            queue.push(Reverse((Minutes(immigration.check_days as u64 * DAY), rng.random::<u64>(), IMMIGRATION)));
+            Newcomers { immigration, routines: scenario.routines.iter().filter(|r| r.agents.is_none()).cloned().collect(), brain }
+        });
+        Simulation { world, brains, courses, rng, queue, newcomers }
     }
 
     /// Replaces one agent's brain, for transplanting a saved brain or for experiments.
@@ -132,6 +140,18 @@ impl Simulation {
                 }
                 let wake = Minutes(at.0.saturating_add(self.world.settings.infrastructure_tick_minutes.max(1) as u64));
                 self.queue.push(Reverse((wake, self.rng.random::<u64>(), INFRASTRUCTURE)));
+                continue;
+            }
+            if id == IMMIGRATION {
+                let Some(newcomers) = self.newcomers.clone() else { continue };
+                if let Some(new) = crate::population::arrive(&mut self.world, &newcomers.immigration, &mut self.rng) {
+                    self.brains.push(fresh_brain(newcomers.brain, &self.world, new, &newcomers.routines));
+                    self.courses.push(Course::default());
+                    self.queue.push(Reverse((at, self.rng.random::<u64>(), new)));
+                    sink.event(&Event { at, agent: new, kind: EventKind::Arrived });
+                }
+                let wake = Minutes(at.0.saturating_add(newcomers.immigration.check_days.max(1) as u64 * DAY));
+                self.queue.push(Reverse((wake, self.rng.random::<u64>(), IMMIGRATION)));
                 continue;
             }
             let i = id.index();
@@ -539,8 +559,14 @@ impl Simulation {
                 return bad("an object does not match the catalogue or the station");
             }
         }
-        if sim.queue.iter().any(|Reverse((_, _, id))| id.index() >= n && *id != INFRASTRUCTURE) {
+        if sim.queue.iter().any(|Reverse((_, _, id))| id.index() >= n && *id != INFRASTRUCTURE && !(*id == IMMIGRATION && sim.newcomers.is_some())) {
             return bad("the wake-up queue names an agent that does not exist");
+        }
+        if let Some(newcomers) = &sim.newcomers {
+            let im = &newcomers.immigration;
+            if im.check_days == 0 || !im.spare_food_days.is_finite() || im.endowment.iter().any(|(g, _)| g.index() >= goods) || im.known_recipes.iter().any(|r| r.index() >= recipes) {
+                return bad("what newcomers are given does not match the catalogue");
+            }
         }
         for brain in &sim.brains {
             if let AnyBrain::Readable(b) = brain
@@ -561,6 +587,20 @@ pub enum LoadError {
     Settings(#[from] crate::data::DataError),
     #[error("the saved run does not fit together: {0}")]
     Inconsistent(String),
+}
+
+/// A new brain of the run's kind, knowing the routines given.
+fn fresh_brain(kind: BrainKind, world: &World, agent: AgentId, routines: &[crate::data::RoutineDef]) -> AnyBrain {
+    match kind {
+        BrainKind::Random => AnyBrain::Random(RandomBrain),
+        BrainKind::Readable => {
+            let mut b = ReadableBrain::new(&world.catalogue, &world.settings);
+            if !routines.is_empty() {
+                b.seed(routines, &observe(world, agent));
+            }
+            AnyBrain::Readable(Box::new(b))
+        }
+    }
 }
 
 /// A brain's answer as a non-empty list of actions whose first is legal.

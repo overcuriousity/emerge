@@ -806,6 +806,26 @@ pub struct Scenario {
     /// Agreements in force from the start.
     #[serde(default)]
     pub agreements: Vec<AgreementSetup>,
+    /// Who may come later; none for a closed world.
+    #[serde(default)]
+    pub immigration: Option<Immigration>,
+}
+
+/// The rule by which newcomers arrive, and what each brings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Immigration {
+    /// Nobody comes while this many are alive.
+    pub limit: u32,
+    /// One may come every so many days.
+    pub check_days: u32,
+    /// What lies in things and on floors must feed all the living for this long.
+    pub spare_food_days: f64,
+    pub endowment: Vec<(GoodId, Qty)>,
+    /// Where a newcomer starts.
+    pub at: Pos,
+    /// As the founders: how full the needs are, and the recipes known.
+    pub start_fill: f64,
+    pub known_recipes: Vec<RecipeId>,
 }
 
 /// An agreement between agents `a` and `b` that is in force when the simulation starts.
@@ -994,6 +1014,7 @@ struct RawScenario {
     routine: Vec<RawRoutine>,
     #[serde(default)]
     agreement: Vec<RawAgreement>,
+    immigration: Option<RawImmigration>,
     agents: u32,
     start_fill: f64,
     #[serde(default)]
@@ -1002,6 +1023,17 @@ struct RawScenario {
     known_recipes: Vec<String>,
     #[serde(default)]
     source: Vec<RawSource>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawImmigration {
+    limit: u32,
+    check_days: u32,
+    spare_food_days: f64,
+    #[serde(default)]
+    endowment: Vec<RawAmount>,
+    at: Pos,
 }
 
 #[derive(Deserialize)]
@@ -1078,6 +1110,7 @@ pub fn parse_scenario(text: &str, cat: &Catalogue) -> Result<Scenario, DataError
         agent_start: raw.agent_start.clone(),
         routines: Vec::new(),
         agreements: Vec::new(),
+        immigration: None,
     };
     let station = sc.station()?;
     let has_map = !station.rooms.is_empty();
@@ -1223,6 +1256,24 @@ pub fn parse_scenario(text: &str, cat: &Catalogue) -> Result<Scenario, DataError
         for other in others.into_iter().filter(|x| *x != a.b) {
             sc.agreements.push(AgreementSetup { a: other, b: a.b, days: a.days, terms: terms.clone() });
         }
+    }
+    if let Some(im) = &raw.immigration {
+        const E: &str = "immigration";
+        if im.check_days == 0 || !ok_rate(im.spare_food_days) {
+            return Err(invalid(F, E, "check_days must be at least 1 and spare_food_days a non-negative number"));
+        }
+        if has_map && !on_floor(im.at) {
+            return Err(invalid(F, E, format!("({}, {}) is not floor", im.at.x, im.at.y)));
+        }
+        sc.immigration = Some(Immigration {
+            limit: im.limit,
+            check_days: im.check_days,
+            spare_food_days: im.spare_food_days,
+            endowment: amounts(E, &im.endowment)?,
+            at: im.at,
+            start_fill: sc.start_fill,
+            known_recipes: sc.known_recipes.clone(),
+        });
     }
     Ok(sc)
 }

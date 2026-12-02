@@ -30,6 +30,8 @@ pub enum EventKind {
     Broke { agreement: crate::agreement::AgreementId, term: u16 },
     /// An agreement is over: ended by a party, or (none) run out, lapsed, settled, or a party died.
     Ended { agreement: crate::agreement::AgreementId, by: Option<AgentId> },
+    /// The agent has come to the station.
+    Arrived,
     /// Something the infrastructure did, reported with the agent ID `u32::MAX`.
     Infra(crate::infrastructure::InfraEvent),
 }

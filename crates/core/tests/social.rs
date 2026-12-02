@@ -330,3 +330,132 @@ fn watching_takes_time_and_is_offered() {
     let obs = observe(&sim.world, A2);
     assert_eq!(options(&obs, &sim.world.catalogue, &sim.world.settings), c, "the brain's options mirror the world's, people included");
 }
+
+// --- Task 11: immigration ---
+
+/// The social fixture with four more beds, and one immigrant due every day while there is room.
+fn with_immigration(limit: u32, shelf_emptied: bool) -> impl FnOnce(&mut Catalogue, &mut Scenario, &mut Settings) {
+    move |cat, sc, _| {
+        let bed = cat.object("bed").unwrap();
+        for x in 1..=4 {
+            sc.objects.push(ObjectPlacement { kind: bed, pos: at(x, 5), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+        }
+        if shelf_emptied {
+            sc.objects[0].stored.clear();
+        }
+        // The tap's 10 water and the shelf's 5 plants are half a day for four, and no more.
+        sc.immigration = Some(Immigration { limit, check_days: 1, spare_food_days: 0.5, endowment: amounts(cat, &[("water", 2.0), ("plants", 2.0)]), at: at(6, 5), start_fill: sc.start_fill, known_recipes: sc.known_recipes.clone() });
+    }
+}
+
+/// The same with a shelf so full that people who eat and drink from it leave food to spare.
+fn plenty(limit: u32) -> impl FnOnce(&mut Catalogue, &mut Scenario, &mut Settings) {
+    move |cat, sc, s| {
+        with_immigration(limit, false)(cat, sc, s);
+        sc.objects[0].stored = amounts(cat, &[("water", 200.0), ("plants", 200.0)]);
+    }
+}
+
+#[test]
+fn an_immigrant_arrives_when_there_is_room_and_food() {
+    let mut sim = social_with_plans(&[], with_immigration(5, false));
+    let mut v = VecSink::default();
+    sim.run_until(Minutes(DAY - 1), &mut v);
+    assert_eq!(sim.world.agents.len(), 4, "nobody comes before the first check");
+    sim.run_until(Minutes(DAY), &mut v);
+    assert_eq!(sim.world.agents.len(), 5);
+    let arrived: Vec<(u64, AgentId)> = v.events.iter().filter(|e| e.kind == EventKind::Arrived).map(|e| (e.at.0, e.agent)).collect();
+    assert_eq!(arrived, [(DAY, AgentId(4))]);
+    let newcomer = &sim.world.agents[4];
+    assert_eq!((newcomer.id, newcomer.alive, newcomer.pos, newcomer.room), (AgentId(4), true, at(6, 5), sim.world.station.room_at(at(6, 5))));
+    assert_eq!(sim.world.check_conservation(), Ok(()));
+    // The limit is reached: nobody else comes.
+    sim.run_until(Minutes(2 * DAY), &mut v);
+    assert_eq!((sim.world.agents.len(), v.events.iter().filter(|e| e.kind == EventKind::Arrived).count()), (5, 1));
+    assert_eq!(sim.world.check_conservation(), Ok(()));
+
+    for (limit, shelf_emptied) in [(4, false), (5, true)] {
+        let mut sim = social_with_plans(&[], with_immigration(limit, shelf_emptied));
+        let mut v = VecSink::default();
+        sim.run_until(Minutes(2 * DAY), &mut v);
+        assert_eq!(sim.world.agents.len(), 4, "limit {limit}, shelf emptied {shelf_emptied}");
+        assert!(!v.events.iter().any(|e| e.kind == EventKind::Arrived));
+    }
+}
+
+#[test]
+fn nobody_comes_without_a_free_place_to_sleep() {
+    // The fixture's one bed is not more than its four people.
+    let mut sim = social_with_plans(&[], |cat, sc, s| {
+        with_immigration(5, false)(cat, sc, s);
+        sc.objects.truncate(sc.objects.len() - 4);
+    });
+    sim.run_until(Minutes(2 * DAY), &mut NullSink);
+    assert_eq!(sim.world.agents.len(), 4);
+}
+
+#[test]
+fn an_immigrant_knows_what_the_scenario_gives_everyone() {
+    let mut sim = build_social_with(1, BrainKind::Readable, |cat, sc, s| {
+        plenty(5)(cat, sc, s);
+        let (water, tap, shelf) = (cat.good("water").unwrap(), cat.object("tap").unwrap(), cat.object("shelf").unwrap());
+        // One routine everyone is given, one only agent 0 is.
+        sc.routines.push(RoutineDef { agents: None, prior_rate: 0.01, steps: vec![StepDef::GatherFrom { kind: tap, good: water }, StepDef::Consume { good: water }] });
+        sc.routines.push(RoutineDef { agents: Some(vec![0]), prior_rate: 0.01, steps: vec![StepDef::Take { good: water, from: Some(shelf) }] });
+    });
+    let inflow_before = sim.world.ledger.inflow.clone();
+    let mut v = VecSink::default();
+    sim.run_until(Minutes(DAY), &mut v);
+    assert!(v.events.iter().any(|e| e.kind == EventKind::Arrived && e.agent == AgentId(4)));
+    let cat = sim.world.catalogue.clone();
+    let (water, plants) = (good(&cat, "water"), good(&cat, "plants"));
+    let newcomer = &sim.world.agents[4];
+    assert_eq!(newcomer.known_recipes, sim.world.agents[0].known_recipes);
+    assert!(near_fill(&newcomer.needs.fill, 0.8), "{:?}", newcomer.needs.fill);
+    // What it brought came into the world with it, and is its own.
+    assert!(sim.world.ledger.inflow[water.index()] >= inflow_before[water.index()].saturating_add(Qty::units(2)));
+    assert!(sim.world.ledger.inflow[plants.index()] >= inflow_before[plants.index()].saturating_add(Qty::units(2)));
+    assert_eq!(sim.world.check_conservation(), Ok(()));
+    let AnyBrain::Readable(b) = sim.brain(AgentId(4)) else { panic!("a fresh brain of the run's kind") };
+    let tap = object_of(&sim.world, "tap");
+    let shelf = object_of(&sim.world, "shelf");
+    assert!(b.routines.iter().any(|r| r.actions == [Action::GatherFrom { object: tap, good: water }, Action::Consume { good: water }]), "{:?}", b.routines);
+    assert!(!b.routines.iter().any(|r| r.actions == [Action::Take { good: water, from: Some(shelf) }]));
+}
+
+/// Whether the drain needs felt from the start stand near the scenario's starting fill.
+fn near_fill(fill: &[f64], start: f64) -> bool {
+    fill.iter().take(3).all(|f| (*f - start).abs() < 0.05)
+}
+
+#[test]
+fn a_run_with_immigrants_survives_save_and_load() {
+    let build = || build_social_with(3, BrainKind::Readable, plenty(6));
+    let mut whole = build();
+    let mut a = HashSink::default();
+    whole.run_until(Minutes(4 * DAY), &mut a);
+
+    let mut first = build();
+    let mut b = HashSink::default();
+    first.run_until(Minutes(DAY + 700), &mut b);
+    let mut second = Simulation::load(&first.save()).unwrap();
+    second.run_until(Minutes(4 * DAY), &mut b);
+    assert_eq!((a.hash, a.events), (b.hash, b.events));
+    assert!(whole.world.agents.len() > 4, "somebody came");
+    assert_eq!(whole.world.agents.len(), second.world.agents.len());
+}
+
+#[test]
+fn a_scenario_can_say_who_comes_later() {
+    let cat = parse_catalogue(SOCIAL_CATALOGUE).unwrap();
+    let with = |section: &str| parse_scenario(&format!("{SOCIAL_SCENARIO}\n[immigration]\n{section}\n"), &cat);
+    let sc = with("limit = 9\ncheck_days = 30\nspare_food_days = 5.0\nendowment = [{ good = \"water\", qty = 2.0 }]\nat = { x = 6, y = 5 }").unwrap();
+    let water = good(&cat, "water");
+    assert_eq!(sc.immigration, Some(Immigration { limit: 9, check_days: 30, spare_food_days: 5.0, endowment: vec![(water, Qty::units(2))], at: at(6, 5), start_fill: 0.8, known_recipes: sc.known_recipes.clone() }));
+    assert_eq!(parse_scenario(SOCIAL_SCENARIO, &cat).unwrap().immigration, None);
+    // A wall, no interval, a good that does not exist, a key that does not exist.
+    assert!(with("limit = 9\ncheck_days = 30\nspare_food_days = 5.0\nat = { x = 0, y = 0 }").is_err());
+    assert!(with("limit = 9\ncheck_days = 0\nspare_food_days = 5.0\nat = { x = 6, y = 5 }").is_err());
+    assert!(with("limit = 9\ncheck_days = 30\nspare_food_days = 5.0\nendowment = [{ good = \"gold\", qty = 2.0 }]\nat = { x = 6, y = 5 }").is_err());
+    assert!(with("limit = 9\ncheck_days = 30\nspare_food_days = 5.0\nat = { x = 6, y = 5 }\nevery = 3").is_err());
+}

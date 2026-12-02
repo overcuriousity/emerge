@@ -180,3 +180,47 @@ fn the_water_budget_closes() {
     println!("supply {supply:.1} ice a day; demand {demand:.1} water a day (drinking {drinking:.1}, hydrogen for the probe {probe_hydrogen:.1})");
     assert!(supply >= 1.2 * demand, "supply {supply:.1} < 1.2 x demand {demand:.1}");
 }
+
+/// Stage 3, Task 11: the scenario with owners, contributions, weapons and immigration as shipped.
+#[test]
+fn the_station_has_owners_contributions_and_immigration() {
+    let sim = build_shipped_station(1, BrainKind::Readable);
+    let w = &sim.world;
+    let owner_of = |key: &str| -> Vec<Option<AgentId>> {
+        let kind = w.catalogue.object(key).unwrap();
+        w.objects.iter().filter(|o| o.kind == kind).map(|o| o.owner).collect()
+    };
+    assert_eq!(owner_of("electrolyser"), [Some(AgentId(6))]);
+    assert_eq!(owner_of("generator"), [Some(AgentId(6))]);
+    assert_eq!(owner_of("solar_panel"), [Some(AgentId(7)); 6]);
+    for common in ["recycler", "mining_probe", "workbench", "paste_dispenser", "toilet"] {
+        assert!(owner_of(common).iter().all(|o| o.is_none()), "{common}");
+    }
+    // Everyone else gives each of the two a little water a day.
+    assert_eq!(w.in_force.len(), 39 + 39);
+    for (b, qty) in [(6, 0.25), (7, 0.1)] {
+        let with: Vec<&Agreement> = w.agreements.iter().filter(|a| a.parties[1] == AgentId(b)).collect();
+        assert_eq!(with.len(), 39);
+        assert!(with.iter().all(|a| a.terms.len() == 1 && a.terms[0].by == a.parties[0] && a.parties[0] != AgentId(b) && a.ends.is_none()));
+        let water = good(&w.catalogue, "water");
+        assert!(with.iter().all(|a| matches!(&a.terms[0].duty, Duty::Perform(d) if d.good == Some(water) && d.qty == Qty::from_f64(qty) && d.toward == Some(AgentId(b)))));
+    }
+    let club = good(&w.catalogue, "club");
+    assert_eq!(w.catalogue.goods[club.index()].attack, 1.0);
+    let with_club: Vec<Option<AgentId>> = w.objects.iter().filter(|o| o.stored[club.index()] > Qty::ZERO).map(|o| o.owner).collect();
+    assert_eq!(with_club, [Some(AgentId(0)), Some(AgentId(1))]);
+    assert!(w.catalogue.need("belonging").is_some() && w.catalogue.need("security").is_some());
+    assert_eq!(w.check_conservation(), Ok(()));
+}
+
+/// Task 1's thresholds, on the scenario with owners and contributions, counting founders.
+#[test]
+#[ignore = "open since stage 3, Task 1; measured again in Task 11 (see README, Measured). Run with --ignored"]
+fn the_station_still_lives_with_owners_and_contributions() {
+    for seed in 1..=3 {
+        let (sim, sum) = run(seed, BrainKind::Readable, 730);
+        let founders = sim.world.agents.iter().take(40).filter(|a| a.alive).count();
+        assert!(founders >= 36, "seed {seed}: {founders} founders alive of 40 ({} people in all), deaths {:?}", sim.alive(), sum.deaths.len());
+        assert_eq!(sim.world.check_conservation(), Ok(()));
+    }
+}

@@ -95,6 +95,11 @@ pub fn life_history(events: &[Event], agent: AgentId, cat: &Catalogue, kinds: &[
                     push(e.at, text, &mut lines);
                 }
             }
+            EventKind::Arrived => {
+                if e.at >= from && e.at <= to {
+                    push(e.at, "arrives".to_string(), &mut lines);
+                }
+            }
             EventKind::Entered { .. } | EventKind::Infra(_) | EventKind::Used { .. } | EventKind::Agreed { .. } | EventKind::Declined { .. } | EventKind::Kept { .. } | EventKind::Broke { .. } | EventKind::Ended { .. } => {}
         }
     }

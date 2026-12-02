@@ -173,10 +173,6 @@ impl World {
         let goods = catalogue.goods.len();
         let mut ledger = Ledger { inflow: vec![Qty::ZERO; goods], outflow: vec![Qty::ZERO; goods] };
 
-        // Settings are validated to be non-negative and finite, so these cannot fail.
-        let iq = Normal::new(settings.iq_mean, settings.iq_sd).expect("validated settings");
-        let other = Normal::new(settings.trait_mean, settings.trait_sd).expect("validated settings");
-
         // The scenario was checked when it was parsed; a hand-built one with a broken map gets an empty station.
         let mut station = scenario.station().unwrap_or_default();
         for setup in &scenario.rooms {
@@ -185,38 +181,16 @@ impl World {
             }
         }
 
-        let mut agents = Vec::with_capacity(scenario.agents as usize);
+        let mut agents: Vec<Agent> = Vec::with_capacity(scenario.agents as usize);
         for i in 0..scenario.agents {
-            let traits = Traits {
-                iq: iq.sample(rng),
-                eq: other.sample(rng).clamp(0.0, 1.0),
-                risk_appetite: other.sample(rng).clamp(0.0, 1.0),
-                scruples: other.sample(rng).clamp(0.0, 1.0),
-            };
-            let mut holdings = vec![Qty::ZERO; goods];
+            let traits = World::draw_traits(&settings, rng);
+            let pos = if scenario.agent_start.is_empty() { Pos::default() } else { scenario.agent_start[i as usize % scenario.agent_start.len()] };
+            let mut agent = World::fresh_agent(AgentId(i), &catalogue, scenario.start_fill, Minutes(0), traits, scenario.known_recipes.clone(), pos, station.room_at(pos));
             for (good, qty) in &scenario.endowment {
-                holdings[good.index()] = holdings[good.index()].saturating_add(*qty);
+                agent.holdings[good.index()] = agent.holdings[good.index()].saturating_add(*qty);
                 ledger.add_inflow(*good, *qty);
             }
-            agents.push(Agent {
-                id: AgentId(i),
-                needs: Needs::new(&catalogue, scenario.start_fill, Minutes(0)),
-                holdings,
-                consuming: Qty::ZERO,
-                traits,
-                skills: Skills { gather: 0.0, recipes: vec![0.0; catalogue.recipes.len()] },
-                known_recipes: scenario.known_recipes.clone(),
-                alive: true,
-                died_of: None,
-                pos: if scenario.agent_start.is_empty() { Pos::default() } else { scenario.agent_start[i as usize % scenario.agent_start.len()] },
-                room: None,
-                used_of: Vec::new(),
-                doing: None,
-                hurt_by: None,
-                knowledge: Vec::new(),
-            });
-            let agent = agents.last_mut().expect("just pushed");
-            agent.room = station.room_at(agent.pos);
+            agents.push(agent);
         }
 
         let mut sources = Vec::with_capacity(scenario.sources.len());
@@ -279,6 +253,36 @@ impl World {
         w.adopt_totals();
         w.refresh_ambient();
         w
+    }
+
+    /// The traits of a new agent, drawn as the settings say.
+    pub(crate) fn draw_traits(settings: &Settings, rng: &mut SimRng) -> Traits {
+        // Settings are validated to be non-negative and finite, so these cannot fail.
+        let iq = Normal::new(settings.iq_mean, settings.iq_sd).expect("validated settings");
+        let other = Normal::new(settings.trait_mean, settings.trait_sd).expect("validated settings");
+        Traits { iq: iq.sample(rng), eq: other.sample(rng).clamp(0.0, 1.0), risk_appetite: other.sample(rng).clamp(0.0, 1.0), scruples: other.sample(rng).clamp(0.0, 1.0) }
+    }
+
+    /// An agent with nothing in hand, as it is at the start or on arrival.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fresh_agent(id: AgentId, catalogue: &Catalogue, start_fill: f64, now: Minutes, traits: Traits, known_recipes: Vec<RecipeId>, pos: Pos, room: Option<RoomId>) -> Agent {
+        Agent {
+            id,
+            needs: Needs::new(catalogue, start_fill, now),
+            holdings: vec![Qty::ZERO; catalogue.goods.len()],
+            consuming: Qty::ZERO,
+            traits,
+            skills: Skills { gather: 0.0, recipes: vec![0.0; catalogue.recipes.len()] },
+            known_recipes,
+            alive: true,
+            died_of: None,
+            pos,
+            room,
+            used_of: Vec::new(),
+            doing: None,
+            hurt_by: None,
+            knowledge: Vec::new(),
+        }
     }
 
     /// How full an ambient need is for everyone: what the air holds against what all the living

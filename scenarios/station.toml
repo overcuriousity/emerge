@@ -1,7 +1,10 @@
 # The founders: 40 agents in a small station (spec section 11, "founders who know how to survive").
 # Agents 0-11 own a private room each with a bed and a shelf; agents 0-5 also own the farm machines.
 # The other 28 own nothing: they sleep in the dormitory or on the floor and eat paste.
-# Machines in the works, the commons and the dormitory belong to nobody.
+# The air machine and the generator are agent 6's, the six solar panels agent 7's; everyone else has
+# agreed to give each a little water a day for the air and the power (spec section 11).
+# The recycler, the probe, the benches, the dispenser, the toilets, the seats, the dormitory and the
+# hallways are common: nobody's.
 catalogue = "data/station-catalogue.toml"
 
 agents = 40
@@ -95,7 +98,7 @@ owner = 0
 kind = "shelf"
 pos = { x = 2, y = 1 }
 owner = 0
-stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }, { good = "club", qty = 1.0 }]
 
 [[object]]
 kind = "bed"
@@ -106,7 +109,7 @@ owner = 1
 kind = "shelf"
 pos = { x = 5, y = 1 }
 owner = 1
-stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }]
+stored = [{ good = "water", qty = 20.0 }, { good = "plants", qty = 15.0 }, { good = "club", qty = 1.0 }]
 
 [[object]]
 kind = "bed"
@@ -275,35 +278,43 @@ stored = [{ good = "water", qty = 200.0 }]
 [[object]]
 kind = "solar_panel"
 pos = { x = 11, y = 21 }
+owner = 7
 
 [[object]]
 kind = "solar_panel"
 pos = { x = 12, y = 21 }
+owner = 7
 
 [[object]]
 kind = "solar_panel"
 pos = { x = 13, y = 21 }
+owner = 7
 
 [[object]]
 kind = "solar_panel"
 pos = { x = 14, y = 21 }
+owner = 7
 
 [[object]]
 kind = "solar_panel"
 pos = { x = 15, y = 21 }
+owner = 7
 
 [[object]]
 kind = "solar_panel"
 pos = { x = 16, y = 21 }
+owner = 7
 
 [[object]]
 kind = "electrolyser"
 pos = { x = 11, y = 10 }
+owner = 6
 inputs = [{ good = "water", qty = 20.0 }]
 
 [[object]]
 kind = "generator"
 pos = { x = 13, y = 10 }
+owner = 6
 on = false
 
 [[object]]
@@ -456,3 +467,35 @@ steps = [{ gather_from = "electrolyser", good = "hydrogen" }, { put = "hydrogen"
 agents = "all"
 prior_rate = 0.01
 steps = [{ take = "waste" }, { put = "waste", into = "recycler" }, { rest = 60 }, { gather_from = "recycler", good = "water" }, { consume = "water" }]
+
+# For the air: a quarter of a unit of water a day to the owner of the air machine.
+[[agreement]]
+a = "all"
+b = 6
+[[agreement.term]]
+by = "a"
+perform = "give"
+good = "water"
+qty = 0.25
+toward = "b"
+every_minutes = 1440
+
+# For the power: a tenth of a unit of water a day to the owner of the panels.
+[[agreement]]
+a = "all"
+b = 7
+[[agreement.term]]
+by = "a"
+perform = "give"
+good = "water"
+qty = 0.1
+toward = "b"
+every_minutes = 1440
+
+# One newcomer a month while there is a place to sleep and food to spare, up to sixty people.
+[immigration]
+limit = 60
+check_days = 30
+spare_food_days = 5.0
+endowment = [{ good = "water", qty = 2.0 }, { good = "plants", qty = 2.0 }]
+at = { x = 20, y = 6 }
