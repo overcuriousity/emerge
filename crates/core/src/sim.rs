@@ -126,9 +126,14 @@ impl Simulation {
             let mut arrived_for = None;
             if let Some(action) = self.courses[i].current.take() {
                 if self.courses[i].legs.is_empty() {
+                    // Whose thing it touches is read before the action lets go of it.
+                    let touched = self.world.owner_touched(id, &action).map(|owner| (owner, self.world.permitted(id, &action)));
                     let outcome = action::finish(&mut self.world, id, &action, at, &mut self.rng);
                     self.courses[i].done.push(action);
                     sink.event(&Event { at, agent: id, kind: EventKind::Finished(action, outcome) });
+                    if let Some((owner, permitted)) = touched {
+                        sink.event(&Event { at, agent: id, kind: EventKind::Used { owner, permitted } });
+                    }
                 } else {
                     let still_walking = self.finish_leg(id, at, sink);
                     if still_walking && !self.world.agents[i].needs.is_dead() {

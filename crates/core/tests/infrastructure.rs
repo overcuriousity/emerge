@@ -204,8 +204,8 @@ fn operate_works_from_the_run_loop_at_a_door() {
     sim.run_until(Minutes(20), &mut NullSink);
     assert!(!sim.world.station.rooms[1].powered);
     assert_eq!(sim.world.agents[0].pos, at(3, 2), "the nearest door of room 1");
-    // Operate is not offered to brains in this stage.
-    assert!(!candidates(&sim.world, AgentId(0)).iter().any(|a| matches!(a, Action::Operate { .. })));
+    // From stage 3 the switch of the room one stands in is offered: here, to switch room 1 back on.
+    assert!(candidates(&sim.world, AgentId(0)).iter().any(|a| matches!(a, Action::Operate { switch: Switch::Room(_), .. })));
 }
 
 #[test]

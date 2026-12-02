@@ -85,7 +85,7 @@ pub fn life_history(events: &[Event], agent: AgentId, cat: &Catalogue, kinds: &[
                     push(e.at, text, &mut lines);
                 }
             }
-            EventKind::Entered { .. } | EventKind::Infra(_) => {}
+            EventKind::Entered { .. } | EventKind::Infra(_) | EventKind::Used { .. } => {}
         }
     }
     lines.into_iter().map(|(at, text, n)| if n > 1 { format!("{}  {text} x{n}", clock(at)) } else { format!("{}  {text}", clock(at)) }).collect()

@@ -105,7 +105,7 @@ fn relief_seen(needs: &[f64], at: Option<(&ObjectView, &ObjectTypeDef)>, cat: &C
 
 /// Whether the machine, as seen, would produce anything between its `as_of` and `to`.
 fn would_produce(view: &ObjectView, def: &ObjectTypeDef, to: Minutes) -> bool {
-    view.on && view.condition > 0.0 && !def.processes.is_empty() && to > view.as_of
+    view.on && view.powered && view.condition > 0.0 && !def.processes.is_empty() && to > view.as_of
 }
 
 /// Whether anything the object holds, as seen, would leak away between its `as_of` and `to`.
@@ -402,7 +402,25 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 }
             }
         }
-        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } | Action::Operate { .. } => {}
+        Action::Operate { switch: crate::infrastructure::Switch::Object(_), on } => {
+            // The view was brought up to date above; from here on it runs or stands still.
+            if let Some(v) = place {
+                Arc::make_mut(&mut out.objects[v]).on = on;
+            }
+        }
+        Action::Operate { switch: crate::infrastructure::Switch::Room(room), on } => {
+            if out.room == Some(room) {
+                out.room_powered = on;
+            }
+            let (now, grid_up) = (out.now, out.grid_up);
+            for view in out.objects.iter_mut().filter(|v| v.room == Some(room) && v.powered != on) {
+                let def = &cat.objects[view.kind.index()];
+                let view = Arc::make_mut(view);
+                settle(view, def, cat, now, grid_up, None);
+                view.powered = on;
+            }
+        }
+        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => {}
     }
 
     pass_time(&mut out, &mut needs, obs.now, cat, s);
@@ -471,6 +489,9 @@ pub fn options(obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Action> 
         if view.condition < 1.0 && !def.repair.is_empty() && def.repair.iter().all(|(g, q)| obs.holdings[g.index()] >= *q) {
             out.push(Action::Repair { object });
         }
+        if !def.processes.is_empty() {
+            out.push(Action::Operate { switch: crate::infrastructure::Switch::Object(object), on: !view.on });
+        }
         if works && view.free_places && !relief_seen(&obs.needs, Some((view, def)), cat).is_empty() {
             out.push(Action::Relieve { at: Some(object) });
         }
@@ -483,6 +504,9 @@ pub fn options(obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Action> 
         if !relief_seen(&obs.needs, None, cat).is_empty() {
             out.push(Action::Relieve { at: None });
         }
+    }
+    if let Some(room) = obs.room {
+        out.push(Action::Operate { switch: crate::infrastructure::Switch::Room(room), on: !obs.room_powered });
     }
     out.push(Action::Wait { minutes: s.wait_minutes });
     out
@@ -523,7 +547,9 @@ pub fn offered(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings
         Action::Take { good, from: None } => obs.room.is_some() && free_to_carry && good_ok(good) && obs.floor[good.index()] > Qty::ZERO,
         Action::Relieve { at: None } => obs.room.is_some() && !relief_seen(&obs.needs, None, cat).is_empty(),
         Action::Wait { minutes } => minutes == s.wait_minutes,
-        Action::Move { .. } | Action::Operate { .. } => false,
+        Action::Operate { switch: crate::infrastructure::Switch::Object(object), on } => seen(object).is_some_and(|(v, def)| !def.processes.is_empty() && on != v.on),
+        Action::Operate { switch: crate::infrastructure::Switch::Room(room), on } => obs.room == Some(room) && on != obs.room_powered,
+        Action::Move { .. } => false,
     }
 }
 

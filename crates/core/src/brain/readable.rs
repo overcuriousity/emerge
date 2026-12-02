@@ -77,6 +77,51 @@ pub fn rate_along(states: &[Observation], cat: &Catalogue, s: &Settings) -> f64 
     gain / minutes as f64
 }
 
+/// The states a plan is expected to pass through from `obs`, or none if some step cannot be done.
+fn states_along(actions: &[Action], obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings) -> Option<Vec<Observation>> {
+    let (first, rest) = actions.split_first()?;
+    if !candidates.contains(first) {
+        return None;
+    }
+    let mut states = vec![obs.clone(), forecast(obs, first, cat, s)];
+    for step in rest {
+        let state = states.last().expect("never empty");
+        if !offered(state, step, cat, s) {
+            return None;
+        }
+        let next = forecast(state, step, cat, s);
+        states.push(next);
+    }
+    Some(states)
+}
+
+/// The plan without the steps that add nothing: a step is left out when the rest can still be
+/// done and gains no less per minute, to within `worth_doing_rate`. The search lets such a step
+/// ride along with a good one, since the agent's error is applied to a plan as a whole; this
+/// compares a plan with its own parts without that error. Does nothing while `worth_doing_rate`
+/// is zero.
+pub fn without_idle_steps(mut actions: Vec<Action>, obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings) -> Vec<Action> {
+    if s.worth_doing_rate <= 0.0 {
+        return actions;
+    }
+    let rate = |plan: &[Action]| states_along(plan, obs, candidates, cat, s).map(|states| rate_along(&states, cat, s));
+    let Some(mut best) = rate(&actions) else { return actions };
+    let mut i = 0;
+    while actions.len() > 1 && i < actions.len() {
+        let mut shorter = actions.clone();
+        shorter.remove(i);
+        match rate(&shorter) {
+            Some(r) if r >= best - s.worth_doing_rate => {
+                actions = shorter;
+                best = r;
+                i = 0;
+            }
+            _ => i += 1,
+        }
+    }
+    actions
+}
+
 /// The gain per minute of ending up in `end` rather than having done nothing since `start`.
 pub fn rate_between(start: &Observation, end: &Observation, cat: &Catalogue, s: &Settings) -> f64 {
     rate_along(&[start.clone(), end.clone()], cat, s)
@@ -520,7 +565,7 @@ impl Brain for ReadableBrain {
             }
             _ => {
                 self.made.searched += 1;
-                Choice::Plan(found.actions)
+                Choice::Plan(without_idle_steps(found.actions, obs, candidates, &self.catalogue, s))
             }
         }
     }

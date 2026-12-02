@@ -60,3 +60,13 @@ pub fn station_sim(seed: u64) -> crate::sim::Simulation {
     let sc = parse_scenario(STATION_SCENARIO, &cat).unwrap();
     crate::sim::Simulation::new(settings(), cat, &sc, seed, crate::brain::BrainKind::Random)
 }
+
+pub const SOCIAL_CATALOGUE: &str = include_str!("../tests/fixtures/social-catalogue.toml");
+pub const SOCIAL_SCENARIO: &str = include_str!("../tests/fixtures/social-scenario.toml");
+
+/// The fixture of the stage 3 tests: four agents in two rooms.
+pub fn social_sim(seed: u64) -> crate::sim::Simulation {
+    let cat = parse_catalogue(SOCIAL_CATALOGUE).unwrap();
+    let sc = parse_scenario(SOCIAL_SCENARIO, &cat).unwrap();
+    crate::sim::Simulation::new(settings(), cat, &sc, seed, crate::brain::BrainKind::Random)
+}

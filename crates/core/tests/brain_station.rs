@@ -445,3 +445,36 @@ fn offered_agrees_with_options_for_every_action() {
         }
     }
 }
+
+// ---------------------------------------------------------------- Stage 3, Task 2: switches are offered
+
+/// Traced on the shipped station once switches were offered: a thousand switch flips in 30 days,
+/// the grid down 18 times. A worthless first step rode along with a good second one, because the
+/// agent's error is applied to a plan as a whole. A step the plan gains no less without is dropped.
+#[test]
+fn a_step_that_adds_nothing_is_dropped_from_a_plan() {
+    use colony_core::brain::readable::without_idle_steps;
+    let mut w = with_chain(&["melt"], |_, _, s| s.worth_doing_rate = 0.000001);
+    let (hydro, tap, water, ice) = (object_of(&w, "hydroponics"), object_of(&w, "tap"), good(&w.catalogue, "water"), good(&w.catalogue, "ice"));
+    w.agents[0].holdings[ice.index()] = Qty::units(1);
+    w.ledger.add_inflow(ice, Qty::units(1));
+    let o = thirsty(&w);
+    let c = candidates(&w, AgentId(0));
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let off = Action::Operate { switch: Switch::Object(hydro), on: false };
+    let drink = Action::Consume { good: water };
+    let melt = Action::Craft { recipe: cat.recipe("melt").unwrap() };
+    assert_eq!(without_idle_steps(vec![off, drink], &o, &c, cat, s), vec![drink]);
+    assert_eq!(without_idle_steps(vec![drink, off], &o, &c, cat, s), vec![drink]);
+    // A step the later ones need stays, though it gains nothing itself.
+    let fetch = Action::GatherFrom { object: tap, good: water };
+    let mut dry = o.clone();
+    dry.holdings[water.index()] = Qty::ZERO;
+    assert_eq!(without_idle_steps(vec![fetch, drink], &dry, &c, cat, s), vec![fetch, drink]);
+    assert_eq!(without_idle_steps(vec![off, melt, drink], &dry, &c, cat, s), vec![melt, drink]);
+    // A plan of one step is left alone, and so is everything while the setting is zero.
+    assert_eq!(without_idle_steps(vec![off], &o, &c, cat, s), vec![off]);
+    let mut zero = s.clone();
+    zero.worth_doing_rate = 0.0;
+    assert_eq!(without_idle_steps(vec![off, drink], &o, &c, cat, &zero), vec![off, drink]);
+}

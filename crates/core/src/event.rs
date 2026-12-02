@@ -11,6 +11,9 @@ pub enum EventKind {
     Started(Action),
     Finished(Action, Outcome),
     Died { cause: Option<NeedId> },
+    /// The action just finished touched a thing of `owner`'s, with or without a permit. Follows
+    /// the `Finished`, for the same agent. A record, not a judgement.
+    Used { owner: AgentId, permitted: bool },
     /// The agent walked into a room.
     Entered { room: RoomId },
     /// Something the infrastructure did, reported with the agent ID `u32::MAX`.

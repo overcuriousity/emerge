@@ -29,12 +29,29 @@ fn the_station_keeps_most_founders_alive_for_two_years() {
     }
 }
 
+/// The panels carry every machine of the station at once. Since stage 3 anyone standing at a
+/// switch may use it, and now and then someone tries one, so the grid can still go down; when it
+/// does, it is for want of supply that was switched off, never because the machines ask too much.
+/// (How long it stays down is behaviour, and is reported, not asserted: on seed 1 a room is
+/// switched off on day 10 and nobody switches it back.)
 #[test]
 fn the_grid_stays_up() {
     let mut sim = build_shipped_station(1, BrainKind::Readable);
+    let cat = sim.world.catalogue.clone();
+    let power = |o: &Object, supply: bool| {
+        let all = cat.objects[o.kind.index()].processes.iter().map(|p| p.power);
+        if supply { all.filter(|p| *p < 0.0).map(|p| -p).fold(0.0, f64::max) } else { all.filter(|p| *p > 0.0).fold(0.0, f64::max) }
+    };
+    let capacity: f64 = sim.world.objects.iter().filter(|o| o.on).map(|o| power(o, true)).sum();
+    let demand: f64 = sim.world.objects.iter().map(|o| power(o, false)).sum();
+    assert!(capacity >= demand, "the panels give {capacity}, the machines ask {demand}");
     let mut v = VecSink::default();
     sim.run_until(Minutes(60 * DAY), &mut v);
-    assert!(!v.events.iter().any(|e| matches!(e.kind, EventKind::Infra(InfraEvent::GridDown { .. }))));
+    for e in &v.events {
+        if let EventKind::Infra(InfraEvent::GridDown { demand, supply }) = e.kind {
+            assert!(demand <= capacity + 1e-9 && supply < capacity, "day {}: demand {demand}, supply {supply} of {capacity}", e.at.0 / DAY);
+        }
+    }
     assert_eq!(sim.world.check_conservation(), Ok(()));
 }
 

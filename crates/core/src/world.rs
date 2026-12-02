@@ -337,6 +337,49 @@ impl World {
         from == p || self.station.path(from, p).is_some()
     }
 
+    /// The living agents whose room this is, by ID.
+    pub fn present(&self, room: RoomId) -> Vec<AgentId> {
+        self.agents.iter().filter(|a| a.alive && a.room == Some(room)).map(|a| a.id).collect()
+    }
+
+    /// Both alive, two different agents, and in the same room.
+    pub fn together(&self, a: AgentId, b: AgentId) -> bool {
+        let (Some(x), Some(y)) = (self.agents.get(a.index()), self.agents.get(b.index())) else { return false };
+        a != b && x.alive && y.alive && x.room.is_some() && x.room == y.room
+    }
+
+    /// Whose thing the action touches, if someone else's: the object's owner (gather from, put
+    /// into, take from, rest at, relieve at, repair, switch, craft at), the room's owner (anything
+    /// on the floor, the room's switch). None if it has no owner, is the agent's own, or the
+    /// action touches nothing. The engine records this and never acts on it.
+    pub fn owner_touched(&self, a: AgentId, action: &crate::action::Action) -> Option<AgentId> {
+        use crate::action::Action;
+        use crate::infrastructure::Switch;
+        let of_object = |o: ObjectId| self.objects.get(o.index()).and_then(|o| o.owner);
+        let of_room = |r: Option<RoomId>| r.and_then(|r| self.station.rooms.get(r.index())).and_then(|r| r.owner);
+        let here = self.agents.get(a.index()).and_then(|agent| agent.room);
+        let owner = match *action {
+            Action::GatherFrom { object, .. } | Action::RestAt { object, .. } | Action::Repair { object } => of_object(object),
+            Action::Put { into: Some(object), .. } | Action::Take { from: Some(object), .. } | Action::Relieve { at: Some(object) } => of_object(object),
+            Action::Operate { switch: Switch::Object(object), .. } => of_object(object),
+            Action::Operate { switch: Switch::Room(room), .. } => of_room(Some(room)),
+            Action::Put { into: None, .. } | Action::Take { from: None, .. } | Action::Relieve { at: None } => of_room(here),
+            // The machine a craft is under way at holds the crafter; before it starts, the one it would go to.
+            Action::Craft { recipe } => {
+                let kind = self.catalogue.recipes.get(recipe.index()).and_then(|r| r.at);
+                let at = self.objects.iter().find(|o| Some(o.kind) == kind && o.users.contains(&a)).map(|o| o.id);
+                at.or_else(|| crate::action::machine_for(self, a, recipe)).and_then(of_object)
+            }
+            Action::Gather { .. } | Action::Consume { .. } | Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => None,
+        };
+        owner.filter(|o| *o != a)
+    }
+
+    /// Whether an agreement in force lets the agent do this to the owner's thing.
+    pub fn permitted(&self, _a: AgentId, _action: &crate::action::Action) -> bool {
+        false
+    }
+
     pub fn carried_weight(&self, a: AgentId) -> f64 {
         let agent = &self.agents[a.index()];
         agent.holdings.iter().zip(&self.catalogue.goods).map(|(q, g)| q.as_f64() * g.weight).sum()

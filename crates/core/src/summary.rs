@@ -66,7 +66,7 @@ impl Sink for Summary {
                 }
             }
             EventKind::Died { cause } => self.deaths.push((e.agent, e.at, *cause)),
-            EventKind::Entered { .. } | EventKind::Infra(_) => {}
+            EventKind::Entered { .. } | EventKind::Infra(_) | EventKind::Used { .. } => {}
         }
     }
 

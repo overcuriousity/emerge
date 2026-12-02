@@ -92,3 +92,6 @@ chain_max_steps = 4
 # A routine an agent was given but has never carried out is not ranked against what it has tried;
 # left unused for this many days, it is forgotten.
 untried_routine_days = 90.0
+# What is worth doing at all, in gain per minute. A step of a plan that adds less than this is
+# left out of it. Zero switches this off.
+worth_doing_rate = 0.000001

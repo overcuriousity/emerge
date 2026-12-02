@@ -85,6 +85,7 @@ pub struct Settings {
     pub chain_discount: f64,
     pub chain_max_steps: usize,
     pub untried_routine_days: f64,
+    pub worth_doing_rate: f64,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -130,6 +131,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("foul_health_per_day", s.foul_health_per_day),
         ("chain_discount", s.chain_discount),
         ("untried_routine_days", s.untried_routine_days),
+        ("worth_doing_rate", s.worth_doing_rate),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {

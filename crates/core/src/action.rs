@@ -38,6 +38,44 @@ pub enum Action {
     Relieve { at: Option<ObjectId> },
 }
 
+/// What kind of action it is, with its parameters left out.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub enum ActionKind {
+    Gather,
+    Craft,
+    Consume,
+    Rest,
+    Wait,
+    Move,
+    GatherFrom,
+    Put,
+    Take,
+    RestAt,
+    Operate,
+    Repair,
+    Relieve,
+}
+
+impl Action {
+    pub fn kind(&self) -> ActionKind {
+        match self {
+            Action::Gather { .. } => ActionKind::Gather,
+            Action::Craft { .. } => ActionKind::Craft,
+            Action::Consume { .. } => ActionKind::Consume,
+            Action::Rest { .. } => ActionKind::Rest,
+            Action::Wait { .. } => ActionKind::Wait,
+            Action::Move { .. } => ActionKind::Move,
+            Action::GatherFrom { .. } => ActionKind::GatherFrom,
+            Action::Put { .. } => ActionKind::Put,
+            Action::Take { .. } => ActionKind::Take,
+            Action::RestAt { .. } => ActionKind::RestAt,
+            Action::Operate { .. } => ActionKind::Operate,
+            Action::Repair { .. } => ActionKind::Repair,
+            Action::Relieve { .. } => ActionKind::Relieve,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Outcome {
     Done,
@@ -49,8 +87,9 @@ pub enum Outcome {
 
 /// Every action physically open to the agent now, in a fixed order: Gather by source,
 /// Craft by recipe, Consume by good, Rest by option; then, per object the agent knows of in
-/// object order, GatherFrom, Put and Take by good and RestAt by option; then Put and Take on the
-/// floor by good; then one Wait. Never empty.
+/// object order, GatherFrom, Put and Take by good, RestAt by option, Repair, its switch if it has
+/// processes, and Relieve; then Put, Take and Relieve on the floor and the switch of the room the
+/// agent is in; then one Wait. Never empty.
 pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
     let mut out = Vec::new();
     let goods = || (0..w.catalogue.goods.len()).map(|i| GoodId(i as u16));
@@ -67,6 +106,7 @@ pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
             .chain(goods().map(|good| Action::Take { good, from: Some(object) }))
             .chain(w.settings.rest_options_minutes.iter().map(|m| Action::RestAt { object, minutes: *m }))
             .chain(std::iter::once(Action::Repair { object }))
+            .chain((!w.object_type(object).processes.is_empty()).then(|| Action::Operate { switch: Switch::Object(object), on: !w.objects[object.index()].on }))
             .chain(std::iter::once(Action::Relieve { at: Some(object) }));
         out.extend(at_object.filter(|action| possible(w, a, action)));
     }
@@ -75,6 +115,9 @@ pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
         .chain(goods().map(|good| Action::Take { good, from: None }))
         .chain(std::iter::once(Action::Relieve { at: None }));
     out.extend(on_floor.filter(|action| possible(w, a, action)));
+    if let Some(room) = w.agents[a.index()].room {
+        out.push(Action::Operate { switch: Switch::Room(room), on: !w.station.rooms[room.index()].powered });
+    }
     out.push(Action::Wait { minutes: w.settings.wait_minutes });
     out
 }
@@ -543,6 +586,21 @@ mod tests {
         w.agents[0].holdings.fill(Qty::ZERO);
         w.sources.clear();
         assert_eq!(candidates(&w, A0).len(), 3);
+    }
+
+    #[test]
+    fn switches_come_after_repair_and_before_the_wait() {
+        let sim = social_sim(1);
+        let w = &sim.world;
+        let c = candidates(w, AgentId(2));
+        let n = c.len();
+        assert_eq!(c[n - 2], Action::Operate { switch: Switch::Room(crate::station::RoomId(1)), on: false });
+        assert_eq!(c[n - 1], Action::Wait { minutes: 30 });
+        // The tap (object 1) has a process and nothing to repair or relieve at: its switch is its last entry.
+        let tap_switch = c.iter().position(|a| *a == Action::Operate { switch: Switch::Object(ObjectId(1)), on: false }).unwrap();
+        assert!(matches!(c[tap_switch - 1], Action::GatherFrom { object: ObjectId(1), .. } | Action::Put { into: Some(ObjectId(1)), .. }), "{:?}", c[tap_switch - 1]);
+        // The shelf and the bed have no processes, so no switch.
+        assert!(!c.iter().any(|a| matches!(a, Action::Operate { switch: Switch::Object(ObjectId(0) | ObjectId(3)), .. })));
     }
 
     #[test]

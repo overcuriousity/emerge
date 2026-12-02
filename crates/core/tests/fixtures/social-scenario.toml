@@ -1,0 +1,43 @@
+# Fixture for the stage 3 tests. Do not edit to tune.
+# The map of the stage 2 plan: room 0 (left), room 1 (right), room 2 (bottom).
+# Agents 0 and 1 start in room 0, which is agent 0's; agents 2 and 3 in room 1.
+
+agents = 4
+start_fill = 0.8
+known_recipes = ["cook"]
+endowment = [{ good = "water", qty = 2.0 }, { good = "plants", qty = 2.0 }]
+agent_start = [{ x = 1, y = 1 }, { x = 1, y = 1 }, { x = 5, y = 2 }, { x = 5, y = 2 }]
+air = [{ good = "oxygen", qty = 1000.0 }]
+map = '''
+#########
+#..#....#
+#..D....#
+#..#....#
+####D####
+#.......#
+#########
+'''
+
+[[room]]
+at = { x = 1, y = 1 }
+owner = 0
+
+[[object]]
+kind = "shelf"
+pos = { x = 2, y = 1 }
+owner = 0
+stored = [{ good = "plants", qty = 5.0 }]
+
+[[object]]
+kind = "tap"
+pos = { x = 5, y = 1 }
+outputs = [{ good = "water", qty = 10.0 }]
+
+[[object]]
+kind = "hydroponics"
+pos = { x = 6, y = 1 }
+owner = 0
+
+[[object]]
+kind = "bed"
+pos = { x = 2, y = 3 }

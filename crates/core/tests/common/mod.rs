@@ -81,3 +81,41 @@ pub fn build_shipped_station(seed: u64, brain: BrainKind) -> Simulation {
     let scenario = parse_scenario(SHIPPED_STATION, &catalogue).unwrap();
     Simulation::new(settings, catalogue, &scenario, seed, brain)
 }
+
+/// Fixtures of the stage 3 tests: four agents in two rooms, with owned and unowned things.
+pub const SOCIAL_CATALOGUE: &str = include_str!("../fixtures/social-catalogue.toml");
+pub const SOCIAL_SCENARIO: &str = include_str!("../fixtures/social-scenario.toml");
+
+pub fn build_social_with(seed: u64, brain: BrainKind, edit: impl FnOnce(&mut Catalogue, &mut Scenario, &mut Settings)) -> Simulation {
+    let mut settings = parse_settings(SETTINGS).unwrap();
+    let mut catalogue = parse_catalogue(SOCIAL_CATALOGUE).unwrap();
+    let mut scenario = parse_scenario(SOCIAL_SCENARIO, &catalogue).unwrap();
+    edit(&mut catalogue, &mut scenario, &mut settings);
+    Simulation::new(settings, catalogue, &scenario, seed, brain)
+}
+
+pub fn build_social(seed: u64, brain: BrainKind) -> Simulation {
+    build_social_with(seed, brain, |_, _, _| {})
+}
+
+/// Gives one agent a fixed plan.
+pub fn scripted(sim: &mut Simulation, agent: u32, plan: Vec<Action>) {
+    sim.set_brain(AgentId(agent), AnyBrain::Scripted(ScriptedBrain { choice: Choice::Plan(plan) }));
+}
+
+/// The social fixture in which everyone waits, except as the plans given say.
+pub fn social_with_plans(plans: &[(u32, Vec<Action>)], edit: impl FnOnce(&mut Catalogue, &mut Scenario, &mut Settings)) -> Simulation {
+    let mut sim = build_social_with(1, BrainKind::Random, edit);
+    for i in 0..sim.world.agents.len() as u32 {
+        scripted(&mut sim, i, vec![Action::Wait { minutes: 30 }]);
+    }
+    for (agent, plan) in plans {
+        scripted(&mut sim, *agent, plan.clone());
+    }
+    sim
+}
+
+/// The events of one agent, in order.
+pub fn events_of(v: &VecSink, a: u32) -> Vec<EventKind> {
+    v.events.iter().filter(|e| e.agent == AgentId(a)).map(|e| e.kind.clone()).collect()
+}

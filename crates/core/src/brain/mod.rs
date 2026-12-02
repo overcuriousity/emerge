@@ -53,6 +53,17 @@ pub struct ObjectView {
     pub next_process: usize,
     #[serde(default)]
     pub progress: u32,
+    /// Whose it is, the room it stands in, and whether that room is connected to the grid.
+    #[serde(default)]
+    pub owner: Option<AgentId>,
+    #[serde(default)]
+    pub room: Option<RoomId>,
+    #[serde(default = "yes")]
+    pub powered: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Everything a brain is shown. Bounded in size, so that a network can take it as input:
@@ -88,6 +99,11 @@ pub struct Observation {
     pub air: Vec<Qty>,
     #[serde(default)]
     pub living: u32,
+    /// Whose the room it is in is, and whether that room is connected to the grid.
+    #[serde(default)]
+    pub room_owner: Option<AgentId>,
+    #[serde(default = "yes")]
+    pub room_powered: bool,
 }
 
 pub fn observe(w: &World, a: AgentId) -> Observation {
@@ -127,6 +143,9 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
                 as_of: w.now,
                 next_process: o.next_process,
                 progress: o.progress,
+                owner: o.owner,
+                room: o.room,
+                powered: o.room.is_none_or(|r| w.station.rooms[r.index()].powered),
             })
         })
         .collect();
@@ -156,6 +175,8 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         grid_up: w.grid_up,
         air: w.air.clone(),
         living: w.agents.iter().filter(|a| a.alive).count() as u32,
+        room_owner: agent.room.and_then(|r| w.station.rooms[r.index()].owner),
+        room_powered: agent.room.is_none_or(|r| w.station.rooms[r.index()].powered),
     }
 }
 
