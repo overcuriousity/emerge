@@ -492,6 +492,7 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
     let resting = matches!(action, Action::Rest { .. } | Action::RestAt { .. });
     let World { agents, catalogue, settings, .. } = w;
     agents[a.index()].needs.advance(catalogue, settings, at, resting);
+    agents[a.index()].skills.fade(at, settings.skill_fade_per_day);
 
     match *action {
         Action::Gather { source } => {
@@ -528,8 +529,11 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
                 return Outcome::Failed;
             }
             let outputs = w.catalogue.recipes[recipe.index()].outputs.clone();
+            // Practice shows in what the same inputs yield.
+            let more = 1.0 + w.settings.craft_yield_bonus * skill;
             let mut first = Outcome::Done;
             for (good, qty) in outputs {
+                let qty = Qty::from_f64(qty.as_f64() * more);
                 // What one makes is one's own.
                 w.create(Place::Hands(a), good, qty, Some(a));
                 if first == Outcome::Done {
@@ -709,6 +713,7 @@ pub fn abort(w: &mut World, a: AgentId, action: &Action, began: Minutes, at: Min
     let resting = matches!(action, Action::Rest { .. } | Action::RestAt { .. });
     let World { agents, catalogue, settings, .. } = w;
     agents[a.index()].needs.advance(catalogue, settings, at, resting);
+    agents[a.index()].skills.fade(at, settings.skill_fade_per_day);
     match *action {
         Action::RestAt { object, .. } => {
             w.objects[object.index()].users.retain(|u| *u != a);

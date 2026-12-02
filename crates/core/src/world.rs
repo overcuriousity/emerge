@@ -26,6 +26,26 @@ pub struct Skills {
     pub gather: f64,
     /// Indexed by `RecipeId`.
     pub recipes: Vec<f64>,
+    /// The moment the skills were last brought up to date: what is not practised fades.
+    #[serde(default)]
+    pub at: Minutes,
+}
+
+impl Skills {
+    /// Lets every skill fade from `at` to `to`: each loses `per_day` of itself a day.
+    pub fn fade(&mut self, to: Minutes, per_day: f64) {
+        if to <= self.at {
+            return;
+        }
+        if per_day > 0.0 {
+            let kept = (1.0 - per_day).clamp(0.0, 1.0).powf((to.0 - self.at.0) as f64 / DAY as f64);
+            self.gather *= kept;
+            for skill in &mut self.recipes {
+                *skill *= kept;
+            }
+        }
+        self.at = to;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -278,7 +298,7 @@ impl World {
             holdings: vec![Qty::ZERO; catalogue.goods.len()],
             consuming: Qty::ZERO,
             traits,
-            skills: Skills { gather: 0.0, recipes: vec![0.0; catalogue.recipes.len()] },
+            skills: Skills { gather: 0.0, recipes: vec![0.0; catalogue.recipes.len()], at: now },
             known_recipes,
             alive: true,
             died_of: None,

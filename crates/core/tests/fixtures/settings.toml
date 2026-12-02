@@ -16,6 +16,10 @@ wait_minutes = 30
 
 skill_gain_per_use = 0.01
 skill_yield_bonus = 1.0
+# A craft yields 1 + this x skill times its outputs: practice shows in what the same inputs give.
+craft_yield_bonus = 0.0
+# Every skill loses this share of itself a day: what is not practised fades.
+skill_fade_per_day = 0.0
 fail_chance_base = 0.05
 fail_chance_min = 0.01
 health_recovery_per_day = 0.10

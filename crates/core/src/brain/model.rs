@@ -371,6 +371,8 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
     let arrive = Minutes(obs.now.0 + walk);
     out.now = Minutes(arrive.0 + minutes_of(obs, action, cat, s));
 
+    // What is not practised fades, in the forecast as in the world.
+    out.skills.fade(out.now, s.skill_fade_per_day);
     let mut needs = Needs { fill: obs.needs.clone(), health: obs.health, stress: obs.stress, at: obs.now };
     needs.advance_walking(cat, s, arrive, false, true);
     needs.advance(cat, s, out.now, matches!(action, Action::Rest { .. } | Action::RestAt { .. }));
@@ -502,7 +504,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 *held = held.saturating_sub(*qty);
                 own_less(&mut out.own, *good, *qty);
             }
-            let factor = counted_on(skill, obs.traits.risk_appetite, s);
+            let factor = counted_on(skill, obs.traits.risk_appetite, s) * (1.0 + s.craft_yield_bonus * skill);
             for (good, qty) in &def.outputs {
                 let held = &mut out.holdings[good.index()];
                 *held = held.saturating_add(scaled(*qty, factor));

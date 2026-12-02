@@ -42,6 +42,10 @@ pub struct Settings {
     pub wait_minutes: u32,
     pub skill_gain_per_use: f64,
     pub skill_yield_bonus: f64,
+    /// How much more a craft yields at full skill: outputs are multiplied by 1 + this x skill.
+    pub craft_yield_bonus: f64,
+    /// The share of itself every skill loses a day. What is not practised fades.
+    pub skill_fade_per_day: f64,
     pub fail_chance_base: f64,
     pub fail_chance_min: f64,
     pub health_recovery_per_day: f64,
@@ -170,6 +174,8 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("gather_base_yield", s.gather_base_yield),
         ("skill_gain_per_use", s.skill_gain_per_use),
         ("skill_yield_bonus", s.skill_yield_bonus),
+        ("craft_yield_bonus", s.craft_yield_bonus),
+        ("skill_fade_per_day", s.skill_fade_per_day),
         ("fail_chance_base", s.fail_chance_base),
         ("fail_chance_min", s.fail_chance_min),
         ("health_recovery_per_day", s.health_recovery_per_day),
