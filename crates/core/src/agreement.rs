@@ -355,12 +355,27 @@ impl World {
         self.agreements.get(id.0 as usize)
     }
 
-    /// The agent's own agreements in force as it sees them, the newest `agreements_shown`, oldest first.
+    /// The agent's own agreements in force as it sees them, oldest first: every one under which it
+    /// owes something, and besides them the newest, up to `agreements_shown` in all (more, if it
+    /// owes under more than that: what one owes does not drop out of sight for being old).
     pub fn agreements_of(&self, a: AgentId) -> Vec<AgreementView> {
-        let mine: Vec<&Agreement> = self.in_force.iter().filter_map(|id| self.agreement(*id)).filter(|x| x.parties.contains(&a)).collect();
-        mine[mine.len().saturating_sub(self.settings.agreements_shown)..]
-            .iter()
-            .filter_map(|x| Some(AgreementView { id: x.id, with: x.other(a)?, terms: x.terms.clone(), made: x.made, ends: x.ends, due: x.due(a) }))
+        let mine: Vec<(&Agreement, Vec<Due>)> = self.in_force.iter().filter_map(|id| self.agreement(*id)).filter(|x| x.parties.contains(&a)).map(|x| (x, x.due(a))).collect();
+        let owing = mine.iter().filter(|(_, due)| !due.is_empty()).count();
+        // Of those under which nothing is owed, the newest that still fit.
+        let mut others = self.settings.agreements_shown.saturating_sub(owing);
+        let mut shown = vec![false; mine.len()];
+        for (i, (_, due)) in mine.iter().enumerate().rev() {
+            if !due.is_empty() {
+                shown[i] = true;
+            } else if others > 0 {
+                shown[i] = true;
+                others -= 1;
+            }
+        }
+        mine.into_iter()
+            .zip(shown)
+            .filter(|(_, keep)| *keep)
+            .filter_map(|((x, due), _)| Some(AgreementView { id: x.id, with: x.other(a)?, terms: x.terms.clone(), made: x.made, ends: x.ends, due }))
             .collect()
     }
 

@@ -14,9 +14,9 @@ It records what stage 3 built, what the runs showed, every decision taken on the
 - `cargo test --workspace --release` at the close (commit "the station and social histories are pinned"; only documents changed after it): 333 passed, 0 failed, 33 ignored (26 of them the tracing harness). Clippy is clean. Full suites were also run and clean at each task commit through Task 9; from the noise fix on, the fast suites and clippy were run at every commit and the full suite at the end.
 - Ignored tests: stage 1's 50-year run; `ten_years_in_the_station`; the measurement `paying_for_air`; and four station tests that need a living station and keep the plan's thresholds, scaled to twenty founders (`the_station_keeps_most_founders_alive_for_two_years`, `the_air_holds`, `nobody_fouls_the_floor_for_long`, `the_station_still_lives_with_owners_and_contributions`). The tracing harness `crates/core/tests/probe.rs` is all ignored tests and asserts nothing.
 - Four station tests that simulated sixty days or a year now simulate five to fifteen: a simulated day of the station costs about half a minute.
-- **The stage 1 harness history was pinned again four times** (`the_harness_has_no_infrastructure_events`): when a finished consume began to say how much was used up (same events, one field), and three times for brain changes that stage 1's agents also run (how a known routine is ranked; at most two steps of one kind followed further by the search). The owner approved pinning again. The harness's five-year survival test passes on the final brain.
+- **The stage 1 harness history was pinned again three times** (`the_harness_has_no_infrastructure_events`): once when a finished consume began to say how much was used up (the same events in the same number, one field written differently), and twice for brain changes that stage 1's agents also run (how a known routine is ranked: 96,910 events from 96,948; at most two steps of one kind followed further by the search: 94,534). The owner approved pinning again. The harness's five-year survival test passes on the final brain.
 - The histories of the shipped station (three days, seeds 1 to 3) and of the social fixture (thirty days) are pinned in `station_acceptance.rs`.
-- Settings that are on in the shipped files and off in the frozen test settings, so that stage 1 and 2 tests keep their numbers: `noise_keeps_sign`, `swap_when_full`, `trial_harm_tolerance`, `craft_yield_bonus`, `skill_fade_per_day`, `suspicion_days`, `worth_doing_rate`, `foresight_minutes`, `health_weight`, `owned_value_share`, `durable_share`. The owner has since ruled that nothing is shipped switched off and that the histories are pinned again with the fixes on; unifying the two settings files is stage 3b's first chore.
+- Settings that are on in the shipped files and off in the frozen test settings, so that stage 1 and 2 tests keep their numbers: `noise_keeps_sign`, `swap_when_full`, `trial_harm_tolerance`, `craft_yield_bonus`, `skill_fade_per_day`, `suspicion_days`, `suspicion_cost`, `trust_suspect`, `worth_doing_rate`, `foresight_minutes`, `health_weight`, `owned_value_share`, `durable_share`. That is thirteen keys where the plan's Global Constraints allow four, and it means the fixture tests (social, agreements, brain_social, knowledge, lots) run a brain that is not the one shipped; the shipped station is covered by short runs only. The owner has since ruled that nothing is shipped switched off and that the histories are pinned again with the fixes on; unifying the two settings files is stage 3b's first chore.
 
 ## What stage 3 built
 
@@ -48,14 +48,16 @@ It records what stage 3 built, what the runs showed, every decision taken on the
 - In the final run nobody dies of the air or of hunger. The stored water lasts to about day 30 to 40; from then people die of thirst over weeks while ice is fetched and melted too slowly for twenty. Whether the probe, the recycler and the air machine *can* supply twenty people at the shipped numbers is not known: no run has had agents who work them steadily. Stage 3b's reference station answers it.
 - Suspicion, compared once after its second fix (60 days, two seeds each): on, all founders dead by day 30 on both seeds; off, dead by day 20 on one and one alive at day 50 on the other. Compared once more after the valuation fix (seed 2): on, last founder at day 50; off, all dead by day 30. No benefit shown, no harm shown; the seeds differ more than the two arms do.
 
-**Paying for air** (Task 10, `scenarios/air.toml`, five seeds, two years). By the rule fixed before the run (share of contributions kept in year 2 at least 0.5 on four of five seeds, and nobody dead of the air) contributions **do not hold**. The run does not answer the question it was built for: nobody lives to year 2 on four seeds, and they die because the air machine is not kept running, not because the owner is not paid. While they lived, 58 to 76 percent of what was owed was given (final run; 72 to 83 percent in the first). The README has the tables.
+**Paying for air** (Task 10, `scenarios/air.toml`, five seeds, two years). By the rule fixed before the run (share of contributions kept in year 2 at least 0.5 on four of five seeds, and nobody dead of the air) contributions **do not hold**. The run does not answer the question it was built for: nobody lives to year 2 on four seeds, and they die because the air machine is not kept running, not because the owner is not paid. The shares kept that were reported on the way (58 to 76 percent in the last run, 72 to 83 in the first) **do not mean what they seem to**, as the final review showed: an agreement ended by the one who owes drops out of the measure (on one seed 4 of 11 debtors ended theirs within four days), and until the review's fix a give to an owner whose hands were full moved nothing and was then booked as broken. The experiment is to be run again in stage 3b with a measure that counts what would have been due.
 
 **From one run read with the census** (seed 3, 40 days, the final code):
+
+*This run was made before the final review's fixes; its figures on agreements are what was seen, not what holds.*
 
 - Alive at day 40: 19 of 20 (one dead of thirst on day 36). Oxygen 6.2 units, grid up, worst machine at 0.99 of its condition.
 - **What people live from** (read with `min_days_in_window = 30` in place of the placeholder 365, since nobody has lived a year): all 20 are `SelfSupplier`. Nobody lives mostly from what was bought, earned, given or taken.
 - **Agreements:** 212 made in 40 days, 38 of them the contributions the scenario starts with. Many of the first are permits to rest at each other's beds, agreed within minutes of the start.
-- **Terms kept 151, broken 439**: about one in four is kept.
+- **Terms kept 151, broken 439**: about one in four. Part of the breaking was mechanical: gives that moved nothing, and duties out of sight (see the final review).
 - **Uses of another's things without leave: 9,829**, about 12 per person a day. Attacks: none.
 - **Exchanges of goods** were agreed and some kept on both sides. Water is on one side of 86 percent of them, plants 57, paste 29, meal 19. Ratios where both sides were kept, means over the 40 days: 4.67 plants, 4.02 paste and 41.5 nutrients for one water. One figure, 0.08 meal for one water, runs the other way from the rest and rests on few exchanges; how many is not printed.
 - **Passed on** (of what was received by give, the share given on): ore 64 percent, parts 64, club 66, rare earth 61, hydrogen 60, ice 52, waste 43; water 13, plants 10. The goods passed on most are those nobody consumes; whether that is the beginning of a medium of exchange or goods nobody wants being handed round cannot be told from one run of 40 days. No good passes the money test with the placeholder thresholds.
@@ -198,7 +200,7 @@ Taken from the working record as they were written, in order. "Cost" is what it 
 - An agent with its hands wholly full does not find "set down, fetch ice, melt, drink": the first two steps gain nothing together.
 - An agent that looks one step ahead and has lost the ice routine cannot find it again.
 - A remembered routine that contains an attack or a taking is not charged its harm; only what the search finds is.
-- One-off debts are mostly broken: `scruple_breach` is small against the cost of giving.
+- Most terms are broken, and why is not established. Stage 3 put it down to `scruple_breach` being small against the cost of giving; the final review showed two mechanical causes that were at work in every run measured: gives that moved nothing because the receiver's hands were full (fixed at the close), and duties that dropped out of the debtor's sight (fixed at the close). No run has been made since.
 - Why melting ice rated 0.0002 a minute for one traced agent with the hydroponics in view and 0.32 without.
 - Why a decision costs twice as much late in a run.
 - The census counts a give under an agreement in which the receiver owes nothing as bought, and what was fetched from another's machine without leave as taken even if the goods were one's own.
@@ -207,19 +209,51 @@ Taken from the working record as they were written, in order. "Cost" is what it 
 - A suspicion cannot be told; only the facts travel.
 - `colony sweep` runs every seed whatever its cost; seeds differ by a factor of two.
 
-## Deferred minors
+## The final review, and what was done about it
 
-To be filled from the final review.
+One independent reviewer read the whole branch against the plan's Review Focus. It found no named composite in the core outside the reporting layer, no source of non-determinism, and no leak in the conservation of goods. It found one critical and several important faults. Fixed at the close, each with a test that failed first unless noted:
+
+- **A give that moved nothing succeeded** (critical). To someone with no room to carry, a give moved nothing and still counted as done, as company for both, as a gift noticed and towards a duty. On one day of the station 249 of 253 payments to the owner of the air machine moved nothing. Such a give now fails, and the forecast expects no company of it. (`a_gift_that_cannot_be_carried_fails`)
+- **What an agent owed dropped out of its sight.** It was shown its newest agreements only; the contributions a scenario starts with are the oldest. Every agreement under which it owes something is now shown. (`what_is_owed_stays_in_sight`)
+- **A sweep was all or nothing.** Lines are now written as soon as every earlier run is done, and a run that panics fails by itself. (No test: the existing four still pass.)
+- **`colony run` printed reserves and security as 0.00 always.** It now prints needs as the agents feel them. (No test.)
+- The bar of the deal test, widened to 20 seeds, was 9; it is 10 (measured 13 and 12).
+
+**Every number on agreements in this document was measured before these fixes**: terms kept and broken, the census run, paying for air. They are kept as what was seen, not as what holds.
+
+## Deferred (from the final review; for stage 3b unless noted)
+
+Important:
+
+- A standing duty can be ended by the one who owes it, to the other's face, at no cost the forecast sees; the air experiment's measure ignores ended agreements.
+- The permit flag on a `Used` event is taken from the owner of the thing and stamped on every owner of goods touched; and no permit can cover eating what was taken under it, so that is recorded as unpermitted.
+- The forecast does not mirror: security (the world scales it by what one owns at every look); spoilage and leak of goods in objects and on floors (to the brain, food on a shelf keeps for ever); the ending of an agreement; a killing's effect on the air and on whose things are whose; wear by use of furniture; demand on the grid from a machine newly fed.
+- The brain proposes on purpose only goods for goods, and permits. A deed for pay (watching, carrying, repairing) can arise only from a random trial and cannot be proposed again from memory, so the labels Watcher, Carrier and Worker are near out of reach by construction. The ledger admits the first half (Task 9); the second (`rebuild` returns nothing for a shape that is not all gives) was not flagged.
+- Putting water into the owner's air machine is recorded as a use without leave: the owner's trust in the helper falls and it counts as an incident against security. This follows the plan; at about 12 such uses per person a day, security probably carries no signal.
+- Offers are drafted without an end, and an agreement with a permit never ends by itself: the agreements in force grow by about 19 a day in the station and are all gone through at every tick.
+- Review Focus 4 says an agreement naming a worn-out object ends; Task 6's rule, which was built and tested, books a broken term each period until it lapses. The two contradict each other and the contradiction was not flagged.
+
+Minor:
+
+- `hurt_by` is never cleared: someone hit once who dies weeks later of something else is recorded as killed.
+- An `Agree` cut short leaves its draft drafted for ever; every draft ever made is kept.
+- Census: a ratio of 0 is recorded when one side's quantity is open (possibly the 0.08 meal for one water); a consume cut short is not counted; goods put on a shelf and taken back become `Made` (with drinking the starting common store, this is much of what "all 20 are SelfSupplier" measures); a receiver whose only term is a permit counts as earning; `colony run --resume` counts the already dead as founders.
+- `Simulation::load` does not check the actions held in the plans in progress, nor the IDs inside brains.
+- `last_offer` stays set when a proposal fails outright, so the next proposal from that person is taken for a counter.
+- One action is credited to every term it covers in every agreement: one give pays two debts. Follows the plan.
+- Ownership is enforced in one old place: gathering from another's source in the stage 1 harness is not allowed.
+- Settings that are shares are bounded below only; scenario terms are not checked against `max_terms`.
+- Tests: `the_grid_stays_up` no longer asserts what its name says; `a_one_step_agent_fetches_ice…` passes at 37 against a bar of 35; the sweep tests vary a setting that cannot matter in the fixture they run on; nothing not ignored reaches the first immigration check of the shipped station; no test attacks someone who has left.
 
 ## Go or no-go
 
 The verdict is the owner's. On the plan's eight questions:
 
-1. **Do agents exchange at all, and at ratios that settle?** They do exchange: in 40 days 174 agreements were made beyond the 38 given, and water was on one side of 86 percent of the exchanges of goods. Ratios exist (4.67 plants, 4.02 paste for one water) but whether they settle cannot be said from 40 days of one seed. About one term in four is kept.
+1. **Do agents exchange at all, and at ratios that settle?** (Measured before the review's fixes.) They do exchange: in 40 days 174 agreements were made beyond the 38 given, and water was on one side of 86 percent of the exchanges of goods. Ratios exist (4.67 plants, 4.02 paste for one water) but whether they settle cannot be said from 40 days of one seed. About one term in four was kept, for reasons that were partly mechanical (see the final review).
 2. **Does any good pass the money test, or come near it?** None passes with the placeholder thresholds. The goods most passed on (ore, parts, rare earth, hydrogen: 60 to 64 percent of what was received) are on one side of hardly any exchange; water, which is on one side of most, is passed on at 13 percent. Not measured over a year, nor under other settings.
 3. **Which labels appear?** With the placeholder window of a year, none: nobody lives that long. Read over 30 days, all 20 are `SelfSupplier`.
 4. **Does the population hold?** No. Founders alive at day 90 in the final run: 0, 1 and 3 of 20.
-5. **Did paying for air hold?** By the rule fixed beforehand, no. In truth untested: the colonies die of the air for other reasons, while most of what is owed is paid.
+5. **Did paying for air hold?** By the rule fixed beforehand, no. In truth untested: the colonies die of the air for other reasons, and the measure of what was paid is not to be trusted (see the final review).
 6. **Share of time resting, against stage 2's 91 percent.** 79.8 percent over 40 days on the final code (seed 3); 81 to 83 percent over 60 days on three seeds two fixes earlier.
 7. **Are common things neglected against owned ones?** Not measured. The probe, which is common, stands full and stopped at most checks; the air machine, which is owned, is fed by others when the air runs low and holds next to no water otherwise.
 8. **Does the crude measure of a deal's return mislead?** Not measured.

@@ -441,3 +441,40 @@ within_minutes = 1
     assert!(bad(&all.replace("\"give\"", "\"sing\"")), "an action that does not exist");
     assert!(bad(&all.replace("every_minutes = 1440", "")), "a term without a schedule");
 }
+
+/// Found by the final review of stage 3: an agent was shown its newest agreements only, so what
+/// it owed under older ones (the contributions a scenario starts with have the lowest numbers)
+/// dropped out of its sight as it made new ones, and could not be kept. An agreement under which
+/// the agent owes something is always among those shown.
+#[test]
+fn what_is_owed_stays_in_sight() {
+    let two = r#"
+[[agreement]]
+a = [1]
+b = 0
+[[agreement.term]]
+by = "a"
+perform = "give"
+good = "water"
+qty = 0.25
+toward = "b"
+every_minutes = 1440
+
+[[agreement]]
+a = [1]
+b = 2
+[[agreement.term]]
+by = "b"
+permit = "take"
+object = "shelf"
+every_minutes = 1440
+"#;
+    let mut sim = with_scenario(two, &[]);
+    sim.world.settings.agreements_shown = 1;
+    let seen = observe(&sim.world, A1).agreements;
+    let owed: Vec<_> = seen.iter().filter(|a| !a.due.is_empty()).map(|a| (a.id, a.with)).collect();
+    assert_eq!(owed, [(AgreementId(0), A0)], "the older agreement, under which it owes water, is shown: {:?}", seen.iter().map(|a| a.id).collect::<Vec<_>>());
+    // Oldest first, and the newest still fills what room is left.
+    sim.world.settings.agreements_shown = 2;
+    assert_eq!(observe(&sim.world, A1).agreements.iter().map(|a| a.id).collect::<Vec<_>>(), [AgreementId(0), AgreementId(1)]);
+}

@@ -574,3 +574,34 @@ fn the_nearest_store_of_each_good_is_known() {
     assert_eq!(common_seen(&build(&[("water", 1.0)], &[("water", 50.0)])), [at(4, 5)], "water is to be had nearer");
     assert_eq!(common_seen(&build(&[], &[])), [at(4, 5)], "with nothing anywhere, only the nearest");
 }
+
+/// Found by the final review of stage 3: a give to someone with no room to carry it moved
+/// nothing and still counted: as done, as company for both, as a gift noticed, and towards a
+/// duty to give. On one day of the station 249 of 253 payments to the owner of the air machine
+/// moved nothing. A give that moves nothing has failed, and the forecast expects nothing of it.
+#[test]
+fn a_gift_that_cannot_be_carried_fails() {
+    let cat = build_social(1, BrainKind::Random).world.catalogue.clone();
+    let w = good(&cat, "water");
+    let belonging = cat.need("belonging").unwrap().index();
+    let give = Action::Give { to: A1, good: w, qty: Qty::units(2) };
+    // Everyone carries 4 units already, and can carry no more.
+    let (sim, v) = run(&[(0, vec![give, WAIT])], 10, |_, _, s| s.carry_capacity = 4.0);
+    assert_eq!(finished(&v, 0, |a| *a == give), vec![(1, Outcome::Failed)]);
+    assert_eq!((water(&sim, 0), water(&sim, 1)), (Qty::units(2), Qty::units(2)));
+    // Nothing came of it between the two: nobody took it for a gift.
+    assert!(sim.world.agents[1].knowledge.iter().all(|f| !matches!(f.what, What::Did { action: Action::Give { .. }, outcome: Outcome::Left { .. }, .. })));
+
+    // The forecast: a give the other cannot carry is no company and costs nothing but the time.
+    let full = build_social_with(1, BrainKind::Random, |_, _, s| s.carry_capacity = 4.0).world;
+    let obs = observe(&full, A0);
+    let s = &full.settings;
+    let (after, idle) = (forecast(&obs, &give, &cat, s), forecast(&obs, &Action::Wait { minutes: s.give_minutes }, &cat, s));
+    assert_eq!(after.holdings, obs.holdings);
+    assert_eq!(after.needs[belonging], idle.needs[belonging], "no company is expected of a give that moves nothing");
+    // With room, it is company as before.
+    let roomy = build_social(1, BrainKind::Random).world;
+    let obs = observe(&roomy, A0);
+    let s = &roomy.settings;
+    assert!(forecast(&obs, &give, &cat, s).needs[belonging] > forecast(&obs, &Action::Wait { minutes: s.give_minutes }, &cat, s).needs[belonging]);
+}

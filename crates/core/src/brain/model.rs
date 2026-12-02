@@ -570,7 +570,10 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 if let Some(slot) = person.carrying.get_mut(good.index()) {
                     *slot = slot.saturating_add(given);
                 }
-                company(&mut needs, cat);
+                // A give that moves nothing fails in the world, and is no company.
+                if given > Qty::ZERO {
+                    company(&mut needs, cat);
+                }
             }
         }
         Action::Talk { to, .. } => {

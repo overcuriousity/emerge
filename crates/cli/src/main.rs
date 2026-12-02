@@ -299,12 +299,14 @@ fn print_world(sim: &Simulation) {
     } else {
         let at = |share: f64| held[((held.len() - 1) as f64 * share).round() as usize];
         println!("holdings         units held per living agent: least {:.1}, quarter {:.1}, median {:.1}, three quarters {:.1}, most {:.1}", at(0.0), at(0.25), at(0.5), at(0.75), at(1.0));
+        // As each agent feels them: reserves and security are worked out, not stored.
+        let felt: Vec<Vec<f64>> = w.agents.iter().filter(|a| a.alive).map(|a| colony_core::observe(w, a.id).needs).collect();
         let fills: Vec<String> = w
             .catalogue
             .needs
             .iter()
             .enumerate()
-            .map(|(n, def)| format!("{} {:.2}", def.key, w.agents.iter().filter(|a| a.alive).map(|a| a.needs.fill[n]).sum::<f64>() / held.len() as f64))
+            .map(|(n, def)| format!("{} {:.2}", def.key, felt.iter().map(|needs| needs[n]).sum::<f64>() / held.len() as f64))
             .collect();
         println!("needs            mean fill of the living: {}", fills.join(", "));
     }
@@ -514,6 +516,12 @@ fn sweep(args: &SweepArgs) -> Result<(), String> {
     let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get())).clamp(1, runs.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let finished = std::sync::atomic::AtomicUsize::new(0);
+    let out: Box<dyn Write + Send> = match &args.out {
+        Some(path) => Box::new(BufWriter::new(File::create(path).map_err(|e| format!("cannot write {}: {e}", path.display()))?)),
+        None => Box::new(std::io::stdout()),
+    };
+    // How many lines are written, where to, and the first error in writing.
+    let written = std::sync::Mutex::new((0usize, out, None::<std::io::Error>));
     let results: Vec<std::sync::Mutex<Option<serde_json::Value>>> = runs.iter().map(|_| std::sync::Mutex::new(None)).collect();
     std::thread::scope(|scope| {
         for _ in 0..jobs {
@@ -521,7 +529,11 @@ fn sweep(args: &SweepArgs) -> Result<(), String> {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let Some(run) = runs.get(i) else { break };
-                    let line = sweep_one(run, args, &base, &limits);
+                    // A run that panics fails by itself: the others, and what is already done, stand.
+                    let line = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sweep_one(run, args, &base, &limits))).unwrap_or_else(|_| {
+                        let changed: serde_json::Map<String, serde_json::Value> = run.changed.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
+                        serde_json::json!({ "set": changed, "seed": run.seed, "report": null, "hash": null, "seconds": null, "error": "the run panicked" })
+                    });
                     // A sign of life for runs that take hours: to the error stream, so that the
                     // lines of results stay as they are.
                     let done = finished.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -529,20 +541,25 @@ fn sweep(args: &SweepArgs) -> Result<(), String> {
                     let how = if line["error"].is_null() { format!("{} s", line["seconds"]) } else { "failed".to_string() };
                     eprintln!("run {done} of {}: seed {}{what}, {how}", runs.len(), run.seed);
                     *results[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
+                    // Every line whose earlier runs are all done is written now, in run order,
+                    // so that a sweep cut short keeps what it had.
+                    let mut out = written.lock().unwrap_or_else(|e| e.into_inner());
+                    while out.0 < results.len() {
+                        let ready = results[out.0].lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        let Some(line) = ready else { break };
+                        if let Err(e) = writeln!(out.1, "{line}").and_then(|()| out.1.flush()) {
+                            out.2.get_or_insert(e);
+                        }
+                        out.0 += 1;
+                    }
                 }
             });
         }
     });
     let lines: Vec<serde_json::Value> = results.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap_or(serde_json::Value::Null)).collect();
-
-    let mut out: Box<dyn Write> = match &args.out {
-        Some(path) => Box::new(BufWriter::new(File::create(path).map_err(|e| format!("cannot write {}: {e}", path.display()))?)),
-        None => Box::new(std::io::stdout()),
-    };
-    for line in &lines {
-        writeln!(out, "{line}").map_err(|e| format!("writing output failed: {e}"))?;
+    if let Some(e) = written.into_inner().unwrap_or_else(|e| e.into_inner()).2 {
+        return Err(format!("writing output failed: {e}"));
     }
-    out.flush().map_err(|e| format!("writing output failed: {e}"))?;
 
     // How many seeds said yes to each point, per combination of settings.
     let mut table = String::from("settings | runs | failed | roles | money | population | all three\n");

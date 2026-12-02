@@ -358,7 +358,8 @@ fn a_first_step_of_another_kind_is_not_crowded_out() {
 /// plan asked for sixty; a day costs about half a minute), and thirty days of the social fixture.
 #[test]
 fn the_station_history_is_pinned() {
-    let pinned: [(u64, u64, u64); 3] = [(1, 0xd159_d10f_46cf_a63b, 18_790), (2, 0x2375_cd3f_10b8_1efc, 19_940), (3, 0x68e4_ba8c_4a43_f093, 18_109)];
+    // Pinned again after the final review's fixes (a give that moves nothing fails; what is owed stays in sight).
+    let pinned: [(u64, u64, u64); 3] = [(1, 0x231f_a61d_7f37_36c1, 22_930), (2, 0x721f_3e09_df77_047d, 16_465), (3, 0xb78c_c2f7_8e58_36d5, 13_159)];
     let got: Vec<(u64, u64, u64)> = std::thread::scope(|scope| {
         let runs: Vec<_> = pinned
             .iter()

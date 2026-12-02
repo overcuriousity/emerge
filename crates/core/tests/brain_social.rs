@@ -834,7 +834,7 @@ fn two_readable_brains_strike_a_deal_in_the_world() {
     }
     // Twenty seeds: with five the count swung between two and three on changes that left the
     // rate where it was (12 and 13 of 20 before and after one of them).
-    assert!(struck >= 9, "{struck} of 20 runs had an agreement followed by two terms kept");
+    assert!(struck >= 10, "{struck} of 20 runs had an agreement followed by two terms kept");
 }
 
 /// The owner's ruling (Dec 2): an agent can set something down when there is something more

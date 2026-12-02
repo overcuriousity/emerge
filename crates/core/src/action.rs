@@ -559,6 +559,10 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
                 return Outcome::Failed;
             }
             let qty = qty.min(w.agents[a.index()].holdings[good.index()]).min(carryable(w, to, good));
+            // A give that moves nothing (the other can carry no more) has not come about.
+            if qty == Qty::ZERO {
+                return Outcome::Failed;
+            }
             // The giver's own go first and become the receiver's; what was another's stays theirs.
             w.shift(Place::Hands(a), Place::Hands(to), good, qty, Some(a), Some(to));
             Outcome::Left { good, qty }
