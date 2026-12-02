@@ -2,7 +2,7 @@
 # Air reaches everyone and cannot be withheld: do contributions hold up under social pressure alone?
 #
 # Twelve agents; agent 0 owns the air machine and its panel. Water and food are plentiful and
-# nobody's, so that survival does not depend on anything but the air. Each of the others has
+# nobody's (the food is paste, which keeps: plants would rot within two months), so that survival does not depend on anything but the air. Each of the others has
 # agreed to give agent 0 a quarter of a unit of water a day, with nothing owed in return.
 catalogue = "data/station-catalogue.toml"
 
@@ -42,7 +42,7 @@ owner = 0
 [[object]]
 kind = "shelf"
 pos = { x = 7, y = 6 }
-stored = [{ good = "water", qty = 6000.0 }, { good = "plants", qty = 6000.0 }]
+stored = [{ good = "water", qty = 6000.0 }, { good = "paste", qty = 6000.0 }]
 
 [[object]]
 kind = "bed"
@@ -71,7 +71,7 @@ steps = [{ take = "water", from = "shelf" }, { consume = "water" }]
 [[routine]]
 agents = "all"
 prior_rate = 0.01
-steps = [{ take = "plants", from = "shelf" }, { consume = "plants" }]
+steps = [{ take = "paste", from = "shelf" }, { consume = "paste" }]
 
 [[routine]]
 agents = "all"
