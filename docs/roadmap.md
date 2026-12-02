@@ -63,6 +63,10 @@ The owner wants this explored. The core is built with a brain socket so that it 
 - Live browser viewer: the replay viewer of stage 3c fed by a server that runs the simulation in real time at a speed that can be set; map overview, follow-an-agent view, chronicle (spec section 12a).
 - Optional player nudges.
 
+## Carried over from stage 3
+
+What stage 3 found wrong and left, and what it did not measure, is listed in `docs/superpowers/stage-3-findings.md` ("Known to be wrong or unexplained, and left"). Stage 3b takes up the world-side items; the brain-side items stand until the brain is replaced or a run shows they matter.
+
 ## Carried over from the stage 1 review (minor)
 
 - A quantity of infinity in a data file becomes zero; a positive quantity that rounds to zero is accepted.

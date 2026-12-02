@@ -11,7 +11,7 @@ It records what stage 3 built, what the runs showed, every decision taken on the
 
 - Tasks 1 to 13 of the plan are built and committed. Task 14 (speed) was measured and profiled and ended at the plan's own stop rule with nothing done; the histories it asks to pin are pinned. Task 15 (base runs, the owner's thresholds, sweeps) was **not run**, by the owner's decision, for the reason above.
 - Beyond the plan, by the owner's decisions of Dec 2: random trials bounded by expected harm, skill that pays and fades, setting down for something more important, newcomers needing air, twenty founders, and suspicion of what was done before a hurt.
-- TESTS-PENDING
+- `cargo test --workspace --release` at the close (commit "the station and social histories are pinned"; only documents changed after it): 333 passed, 0 failed, 33 ignored (26 of them the tracing harness). Clippy is clean. Full suites were also run and clean at each task commit through Task 9; from the noise fix on, the fast suites and clippy were run at every commit and the full suite at the end.
 - Ignored tests: stage 1's 50-year run; `ten_years_in_the_station`; the measurement `paying_for_air`; and four station tests that need a living station and keep the plan's thresholds, scaled to twenty founders (`the_station_keeps_most_founders_alive_for_two_years`, `the_air_holds`, `nobody_fouls_the_floor_for_long`, `the_station_still_lives_with_owners_and_contributions`). The tracing harness `crates/core/tests/probe.rs` is all ignored tests and asserts nothing.
 - Four station tests that simulated sixty days or a year now simulate five to fifteen: a simulated day of the station costs about half a minute.
 - **The stage 1 harness history was pinned again four times** (`the_harness_has_no_infrastructure_events`): when a finished consume began to say how much was used up (same events, one field), and three times for brain changes that stage 1's agents also run (how a known routine is ranked; at most two steps of one kind followed further by the search). The owner approved pinning again. The harness's five-year survival test passes on the final brain.
@@ -52,7 +52,16 @@ It records what stage 3 built, what the runs showed, every decision taken on the
 
 **From one run read with the census** (seed 3, 40 days, the final code):
 
-CENSUS-PENDING
+- Alive at day 40: 19 of 20 (one dead of thirst on day 36). Oxygen 6.2 units, grid up, worst machine at 0.99 of its condition.
+- **What people live from** (read with `min_days_in_window = 30` in place of the placeholder 365, since nobody has lived a year): all 20 are `SelfSupplier`. Nobody lives mostly from what was bought, earned, given or taken.
+- **Agreements:** 212 made in 40 days, 38 of them the contributions the scenario starts with. Many of the first are permits to rest at each other's beds, agreed within minutes of the start.
+- **Terms kept 151, broken 439**: about one in four is kept.
+- **Uses of another's things without leave: 9,829**, about 12 per person a day. Attacks: none.
+- **Exchanges of goods** were agreed and some kept on both sides. Water is on one side of 86 percent of them, plants 57, paste 29, meal 19. Ratios where both sides were kept, means over the 40 days: 4.67 plants, 4.02 paste and 41.5 nutrients for one water. One figure, 0.08 meal for one water, runs the other way from the rest and rests on few exchanges; how many is not printed.
+- **Passed on** (of what was received by give, the share given on): ore 64 percent, parts 64, club 66, rare earth 61, hydrogen 60, ice 52, waste 43; water 13, plants 10. The goods passed on most are those nobody consumes; whether that is the beginning of a medium of exchange or goods nobody wants being handed round cannot be told from one run of 40 days. No good passes the money test with the placeholder thresholds.
+- **Time:** resting 79.8 percent (stage 2: 91), consuming 9.4, gathering 2.5, giving 2.2, agreeing 1.4, talking 1.3.
+- **How decisions were made:** habit 50 percent, a known routine 25, fresh search 21, random trial 3.8.
+- The run took 3,035 s for 40 days beside the test suite.
 
 **Speed.** Measured on a quiet core of the build machine (Xeon 2.1 GHz): ten days of seed 1 in 251 s (22,389 decisions, 11 ms each); one day from a day-24 state 59 s (2,274 decisions, 26 ms each). Seeds differ: four days take 132 s on seed 1 and 229 s on seed 2. On the owner's machine (Ryzen 5 7600) day 1 takes 18.5 s, and four seeds of ten days took 853 s of wall clock and 2,111 s of processor time. Profile (60 stack samples, day 3): the search 93 percent, inside it the forecasts; observe, candidates, the tick, offers and answers together under 7 percent. An agent weighs 90 to 116 options a decision and makes about 1,800 pairs of forecasts. Why a decision costs twice as much on day 24 as on day 2 is not known: the number of options does not grow.
 
@@ -206,12 +215,12 @@ To be filled from the final review.
 
 The verdict is the owner's. On the plan's eight questions:
 
-1. **Do agents exchange at all, and at ratios that settle?** They agree exchanges within days (see the census figures above). Whether ratios settle cannot be said: no run lasts long enough, and most terms are broken.
-2. **Does any good pass the money test, or come near it?** Not measured. The thresholds are still placeholders and nobody is alive in a window that could be read.
-3. **Which labels appear?** None: nobody lives the year a label asks for.
+1. **Do agents exchange at all, and at ratios that settle?** They do exchange: in 40 days 174 agreements were made beyond the 38 given, and water was on one side of 86 percent of the exchanges of goods. Ratios exist (4.67 plants, 4.02 paste for one water) but whether they settle cannot be said from 40 days of one seed. About one term in four is kept.
+2. **Does any good pass the money test, or come near it?** None passes with the placeholder thresholds. The goods most passed on (ore, parts, rare earth, hydrogen: 60 to 64 percent of what was received) are on one side of hardly any exchange; water, which is on one side of most, is passed on at 13 percent. Not measured over a year, nor under other settings.
+3. **Which labels appear?** With the placeholder window of a year, none: nobody lives that long. Read over 30 days, all 20 are `SelfSupplier`.
 4. **Does the population hold?** No. Founders alive at day 90 in the final run: 0, 1 and 3 of 20.
 5. **Did paying for air hold?** By the rule fixed beforehand, no. In truth untested: the colonies die of the air for other reasons, while most of what is owed is paid.
-6. **Share of time resting, against stage 2's 91 percent.** 81 to 83 percent over 60 days (three seeds, before the last two fixes); see the census figures for the final code.
+6. **Share of time resting, against stage 2's 91 percent.** 79.8 percent over 40 days on the final code (seed 3); 81 to 83 percent over 60 days on three seeds two fixes earlier.
 7. **Are common things neglected against owned ones?** Not measured. The probe, which is common, stands full and stopped at most checks; the air machine, which is owned, is fed by others when the air runs low and holds next to no water otherwise.
 8. **Does the crude measure of a deal's return mislead?** Not measured.
 
