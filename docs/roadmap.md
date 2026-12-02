@@ -60,7 +60,7 @@ The owner wants this explored. The core is built with a brain socket so that it 
 ## Product
 
 - Server that keeps ticking, persistent world state, unbounded run time (v1 is tested over about 50 simulated years).
-- Browser viewer: map overview, follow-an-agent view, chronicle.
+- Live browser viewer: the replay viewer of stage 3c fed by a server that runs the simulation in real time at a speed that can be set; map overview, follow-an-agent view, chronicle (spec section 12a).
 - Optional player nudges.
 
 ## Carried over from the stage 1 review (minor)

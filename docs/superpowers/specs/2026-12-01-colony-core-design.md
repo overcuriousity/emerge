@@ -34,7 +34,7 @@ It also lays the groundwork for agents driven by neural networks.
 
 **Non-goals for this version**
 
-- Server, long-term persistence, browser viewer, player nudges.
+- Server, long-term persistence, the live browser viewer, player nudges. (A viewer that replays a recorded run comes early: section 12a and stage 3c.)
 - Neural brains. The socket for them is built; the brains are the next project.
 - Step-by-step movement on the grid. It comes with the viewer and the neural brain.
 - Everything else in `docs/roadmap.md`, including other stations.
@@ -397,6 +397,18 @@ Schools, lending and banks are welcome observations, not requirements.
 
 **What "built" means (Claude's call).** The list above is the outcome of an experiment, not a deliverable. The build is finished when the core, the sweeps and the reports exist and give an honest yes or no on each point. Tuning toward three times yes is an open-ended phase after that.
 
+## 12a. The aquarium (decided, Dec 2)
+
+Something to watch is wanted early, not at the end.
+
+- **The look.** Top-down, crisp tiles and smooth movement, in the manner of RimWorld or Prison Architect; not movement in jerks from tile to tile.
+- **Where things run.** The simulation runs on a server and is streamed; the browser does all the drawing. The event stream is the only interface between them: the viewer reads what the reports read, and nothing in the core is written for it beyond what the events must carry.
+- **Time.** The viewer runs in real time at a speed that can be set, up to about a hundred times real time. The core is driven by events, not by a tick: an action starts, its end is worked out, and the clock moves there; only the machines advance in fixed steps. So the viewer keeps a clock of its own and draws every action part-way between its start and its end: a walk as a glide along its path, a craft or a rest by how far along it is. Speed is how fast that clock runs. (At a hundred times real time the core has time to spare: a simulated day costs it seconds.)
+- **What the events must carry for this.** A started action says when it is expected to end and, for a walk, the tiles of its path. They do not yet.
+- **Walking.** Paths are the shortest over the floor and through doors, and people pass through one another. For the viewer that is enough. Moving tile by tile, with people in each other's way and paths found again when the way is blocked, belongs to the neural brain's training on movement (section 5) and to a station whose map changes (stage 6); the viewer must not depend on it.
+- **In two steps.** First a viewer that replays a recorded run: a page that loads an event file and the scenario and plays them, with pause, speed and a slider through time. It needs no server, shows a run as it was, and is the tool for finding out why something happened. Then the live viewer: a server that runs the simulation at the chosen speed and sends the same events as they happen. The replay viewer becomes the live one by changing where its events come from.
+- **Art.** The tiles are a set that can be exchanged without touching the code. The project ships placeholders that anyone may copy: at first plain signs (letters and symbols, as Dwarf Fortress did), drawn crisply. A tile set bought for the owner's own use is not put in the repository unless its licence allows that; the README names a set that fits, for those who want to buy it. What no set has (this station's machines, goods and people) can be drawn by rule from what the catalogue says about each kind.
+
 ## 13. Left out
 
 See `docs/roadmap.md`. The neural brain is the next project. Kinship and households follow, because the household is the basic economic unit in real societies.
@@ -426,6 +438,7 @@ Rust is decided. The rest of this section is Claude's call.
      - *An exchange scenario where survival is not in question*: a few agents, each able to make one good and in need of another, with air and water secured, to see in simulated days whether deals, settled ratios and a medium of exchange appear. (What is known of money arising in models, from Kiyotaki and Wright 1989 on, has specialisation given at the start; this scenario gives it too. Whether occupations arise unprompted is the full station's question.)
      - *Then stage 3's measurement*: base runs of one year on about four seeds, the owner's thresholds, the sweeps, and the ablations section 18 asks for (suspicion among them). **Go or no-go here on money and roles.**
      Done when the reference station lives ten years on every seed tried, the budgets are written down, the exchange scenario has been run and read, and the measurement has been made or is shown to be still out of reach, with the reason.
+  3c. The replay viewer (section 12a; decided, Dec 2): started actions carry their expected end and a walk its path; a page that plays an event file with the scenario, smoothly, with pause, speed and a slider; placeholder tiles that can be exchanged. Done when a recorded run of the reference station can be watched from its first day to its last and any agent followed. The live viewer, with the server, comes with the product (roadmap) and reuses it.
   4. What the measuring scenario asks of the world (section 5a): recipes that make objects, and placing them; objects, rooms and claims changing owner; locks; wear and repair for all furniture; dirt from use; the worth of the alternatives set so that better can be worth paying for; scenarios cut back to what section 5b allows. Done when a hand-written test, with no brain, shows that an owner who builds, charges, repairs and cleans can end better off than one who does not, and that a user can be better off paying than not; and when one run is read for whether any agent came near it.
   5. Refrain and conditional terms, claim tokens changing hands, lying.
   6. Extending the station itself (sections, rooms), full item stats, energy cells.
