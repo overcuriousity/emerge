@@ -121,6 +121,9 @@ pub struct Settings {
     pub durable_horizon_days: f64,
     pub durable_share: f64,
     pub foresight_minutes: u32,
+    /// How much expected loss an agent will risk in trying something at random, before its
+    /// appetite for risk and its stress are counted. 0: it tries anything, as in stages 1 and 2.
+    pub trial_harm_tolerance: f64,
     pub trust_prior: f64,
     pub trust_gift: f64,
     pub trust_kept: f64,

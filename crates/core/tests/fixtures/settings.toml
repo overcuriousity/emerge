@@ -143,6 +143,8 @@ owned_value_share = 0.0
 durable_horizon_days = 30.0
 durable_share = 0.0
 foresight_minutes = 0
+# The expected loss an agent will risk in a random trial, times its appetite for risk and (1 + stress). 0: it tries anything.
+trial_harm_tolerance = 0.0
 
 # Trust in another agent, 0 to 1: what a brain assumes of a stranger, and how far each thing done
 # to it moves it. What was done to others, or was only told, counts hearsay_share of that.

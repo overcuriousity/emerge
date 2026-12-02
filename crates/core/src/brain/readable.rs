@@ -528,7 +528,21 @@ impl ReadableBrain {
                 break;
             }
             let step = open[rng.random_range(0..open.len())];
-            state = forecast(&state, &step, cat, s);
+            let next = forecast(&state, &step, cat, s);
+            // What it expects to hurt badly it does not try. The loss is what the step is
+            // forecast to cost against idling, and what it would cost beyond that (scruples,
+            // being noticed), misjudged as its IQ misjudges; how much it will risk grows with its
+            // appetite for risk and its stress.
+            if s.trial_harm_tolerance > 0.0 {
+                let minutes = next.now.0.saturating_sub(state.now.0);
+                let loss = idle_standing(&state, minutes, Some(&self.beliefs), cat, s, None) - outlook(&next, Some(&self.beliefs), cat, s, None) + crate::brain::social::harm_cost(self, &state, &step);
+                let sd = estimate_noise_sd(obs.traits.iq, s);
+                let error = Normal::new(0.0, if sd.is_finite() && sd >= 0.0 { sd } else { s.noise_max }).map_or(0.0, |n| n.sample(rng));
+                if loss * (1.0 + error).max(0.0) > s.trial_harm_tolerance * obs.traits.risk_appetite * (1.0 + obs.stress) {
+                    break;
+                }
+            }
+            state = next;
             actions.push(step);
             open = options(&state, cat, s);
         }
@@ -647,8 +661,8 @@ impl ReadableBrain {
     }
 }
 
-impl Brain for ReadableBrain {
-    fn decide(&mut self, obs: &Observation, candidates: &[Action], rng: &mut SimRng) -> Choice {
+impl ReadableBrain {
+    fn decide_now(&mut self, obs: &Observation, candidates: &[Action], rng: &mut SimRng) -> Choice {
         // A routine naming an object out of sight is moved to the nearest one of its kind in view.
         self.learn_objects(obs);
         self.fade_untried(obs.now);
@@ -751,6 +765,12 @@ impl Brain for ReadableBrain {
             self.made.searched += 1;
         }
         Choice::Plan(plan)
+    }
+}
+
+impl Brain for ReadableBrain {
+    fn decide(&mut self, obs: &Observation, candidates: &[Action], rng: &mut SimRng) -> Choice {
+        self.decide_now(obs, candidates, rng)
     }
 
     fn feedback(&mut self, before: &Observation, after: &Observation, done: &[Action], completed: bool) {

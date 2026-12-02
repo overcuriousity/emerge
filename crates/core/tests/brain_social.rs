@@ -869,3 +869,38 @@ fn hands_full_of_the_lesser_thing_are_emptied_for_the_greater() {
         }
     }
 }
+
+/// The owner's ruling (Dec 2): a random trial is not drawn evenly over everything possible. What
+/// the agent expects to hurt badly it does not try; stress and an appetite for risk make it risk more.
+#[test]
+fn what_is_expected_to_hurt_badly_is_not_tried() {
+    let trials = |tolerance: f64, risk_appetite: f64, stress: f64| {
+        let w = build_social_with(1, BrainKind::Random, |_, _, s| {
+            s.experiment_base = 1.0;
+            s.noise_keeps_sign = true;
+            s.trial_harm_tolerance = tolerance;
+        })
+        .world;
+        let mut o = observe(&w, A0);
+        o.traits.iq = 130.0;
+        o.traits.risk_appetite = risk_appetite;
+        o.traits.scruples = 0.5;
+        o.stress = stress;
+        let c = options(&o, &w.catalogue, &w.settings);
+        let mut attacks = 0;
+        for seed in 0..400u64 {
+            let mut b = ReadableBrain::new(&w.catalogue, &w.settings);
+            if let Choice::Plan(plan) = b.decide(&o, &c, &mut SimRng::seed_from_u64(seed))
+                && plan.iter().any(|a| matches!(a, Action::Attack { .. }))
+            {
+                attacks += 1;
+            }
+        }
+        attacks
+    };
+    assert!(trials(0.0, 0.5, 0.0) > 5, "unbounded, attacks are tried like anything else");
+    assert_eq!(trials(0.5, 0.5, 0.0), 0, "an attack costs its scruples and the fear of what follows: more than is risked");
+    // Someone who fears nothing and is beside themselves will try it.
+    assert!(trials(0.5, 1.0, 1.0) < trials(0.0, 1.0, 1.0));
+    assert!(trials(5.0, 1.0, 1.0) > 0);
+}
