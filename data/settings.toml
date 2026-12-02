@@ -161,3 +161,31 @@ trust_attacked = 0.6
 hearsay_share = 0.3
 # How far one deal moves a believed ratio or the acceptability of a good.
 belief_learning = 0.2
+
+# Offers. How many fresh offers a brain weighs per step of its search depth, and among how many
+# of the most trusted people in view it looks for a partner (base + per_eq x EQ).
+offers_considered_per_depth = 4
+partners_base = 1
+partners_per_eq = 4.0
+# How far ahead a repeating term is counted when terms are valued.
+agreement_horizon_days = 14.0
+# Of what it stands to receive, the share a brain first offers to give; it moves by ask_step
+# with every acceptance (down) and every decline (up).
+ask_share_start = 0.5
+ask_step = 0.05
+# An offer is accepted if what comes in exceeds what goes out by this margin, times (1 - risk appetite).
+offer_caution = 0.5
+# A counter-offer is made only if it keeps at least this share of the quantities asked.
+counter_min = 0.25
+# The inner cost of harm, times scruples: using another's goods, attacking, not keeping one's word.
+scruple_take = 0.5
+scruple_attack = 2.0
+scruple_breach = 0.5
+# What a brain assumes being noticed at a harm will cost it, before any experience.
+retaliation_prior = 1.0
+# Attacking someone trusted less than enemy_trust is worth this much per point of trust below it.
+grudge_gain = 1.0
+enemy_trust = 0.2
+# An agreement's return is looked at every so many days, and when it ends; so many shapes are remembered.
+deal_review_days = 7
+max_deals = 16

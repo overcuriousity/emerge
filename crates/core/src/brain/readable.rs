@@ -373,6 +373,12 @@ pub struct DecisionCounts {
     /// Looked, found nothing worth doing, and waited.
     #[serde(default)]
     pub idle: u64,
+    /// Proposed terms to someone.
+    #[serde(default)]
+    pub offered: u64,
+    /// Did what it owed under an agreement.
+    #[serde(default)]
+    pub duty: u64,
 }
 
 /// The first brain: it searches a few steps ahead, remembers what paid off, sticks with what
@@ -406,6 +412,19 @@ pub struct ReadableBrain {
     /// The offer it made last, and to whom, until it hears what came of it.
     #[serde(default)]
     pub last_offer: Option<(crate::units::AgentId, Vec<crate::agreement::Term>)>,
+    /// What agreements of each shape it has had were found to bring.
+    #[serde(default)]
+    pub deals: Vec<crate::brain::social::DealMemory>,
+    /// Of what it stands to receive, the share it offers to give. Falls as offers are accepted,
+    /// rises as they are declined.
+    #[serde(default)]
+    pub ask_share: f64,
+    /// How readily what it offered, other than goods, was taken up: per kind of thing offered.
+    #[serde(default)]
+    pub accepted: Vec<((crate::action::ActionKind, Option<crate::units::GoodId>), f64)>,
+    /// Its agreements that are running, for looking at what they bring.
+    #[serde(default)]
+    pub open_deals: Vec<crate::brain::social::OpenDeal>,
     catalogue: Catalogue,
     settings: Settings,
 }
@@ -424,6 +443,10 @@ impl ReadableBrain {
             trust: Default::default(),
             absorbed: Vec::new(),
             last_offer: None,
+            deals: Vec::new(),
+            ask_share: s.ask_share_start,
+            accepted: Vec::new(),
+            open_deals: Vec::new(),
             catalogue: cat.clone(),
             settings: s.clone(),
         }
@@ -431,6 +454,15 @@ impl ReadableBrain {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    pub fn catalogue(&self) -> &Catalogue {
+        &self.catalogue
+    }
+
+    /// How a state looks to it: as [`ReadableBrain::standing`], with its foresight.
+    pub fn judge(&self, o: &Observation) -> f64 {
+        outlook(o, Some(&self.beliefs), &self.catalogue, &self.settings, None)
     }
 
     /// How well off it judges itself in a state, with what it believes about exchange.
@@ -584,55 +616,101 @@ impl Brain for ReadableBrain {
         for r in &mut self.routines {
             r.actions = rebind(&r.actions, obs, &self.object_kinds);
         }
-        let s = &self.settings;
+        self.review_deals(obs);
+        let s = self.settings.clone();
+        let wait = candidates.iter().copied().find(|a| matches!(a, Action::Wait { .. })).unwrap_or(Action::Wait { minutes: s.wait_minutes });
 
         // Necessity drives invention: the worse off, the likelier to try something untried.
-        let how_badly_off = distress(&obs.needs, &self.catalogue, s);
-        if rng.random::<f64>() < s.experiment_base + s.experiment_urgency_gain * how_badly_off
-            && let Some(actions) = self.experiment(obs, candidates, rng)
-        {
-            self.made.experiment += 1;
-            return Choice::Plan(actions);
+        let how_badly_off = distress(&obs.needs, &self.catalogue, &s);
+        if rng.random::<f64>() < s.experiment_base + s.experiment_urgency_gain * how_badly_off {
+            // With someone in view, half of what is tried is an offer, whatever it is worth.
+            if !obs.people.is_empty()
+                && rng.random::<f64>() < 0.5
+                && let Some((with, terms)) = self.random_offer(obs, rng)
+            {
+                self.made.experiment += 1;
+                self.last_offer = Some((with, terms.clone()));
+                return Choice::Offer { with, terms, days: None };
+            }
+            if let Some(actions) = self.experiment(obs, candidates, rng) {
+                self.made.experiment += 1;
+                return Choice::Plan(actions);
+            }
         }
 
         // Good enough beats best: keep the habit while it serves and nothing is pressing.
         // A remembered routine counts only if every step can be done and it is expected to gain
         // something now. What it earned in the past says nothing if the need it served is met.
         // A move worth nothing is not made: a routine counts only if it is expected to gain more than that.
-        let beliefs = Some(&self.beliefs);
-        let can_do = |r: &Routine| expected_rate_with(&r.actions, obs, candidates, beliefs, &self.catalogue, s).is_some_and(|rate| rate > s.worth_doing_rate);
         let pressed = self.pressing(obs).iter().any(|p| *p);
-        if let Some(habit) = self.last.and_then(|i| self.routines.get(i))
-            && !pressed
-            && habit.mean_rate >= self.aspiration
-            && can_do(habit)
+        let owes = obs.agreements.iter().any(|a| !a.due.is_empty());
+        let (best_plan, by) = {
+            let this = &*self;
+            let beliefs = Some(&this.beliefs);
+            let can_do = |r: &Routine| expected_rate_with(&r.actions, obs, candidates, beliefs, &this.catalogue, &s).is_some_and(|rate| rate > s.worth_doing_rate);
+            // A habit is kept without looking further, unless something presses or is owed.
+            if let Some(habit) = this.last.and_then(|i| this.routines.get(i))
+                && !pressed
+                && !owes
+                && habit.mean_rate >= this.aspiration
+                && can_do(habit)
+            {
+                let actions = habit.actions.clone();
+                self.made.habit += 1;
+                return Choice::Plan(actions);
+            }
+
+            // Otherwise look: what a fresh search finds, against what is already known to work.
+            // What a step would cost beyond what its forecast shows (scruples, being noticed)
+            // is taken from its gain.
+            let harm = |state: &Observation, step: &Action| crate::brain::social::harm_cost(this, state, step);
+            let found = search_with(obs, candidates, &this.catalogue, &s, rng, beliefs, &harm).swap_remove(0);
+            let known = this.routines.iter().filter(|r| can_do(r)).max_by(|a, b| a.mean_rate.total_cmp(&b.mean_rate));
+            match known {
+                Some(routine) if routine.mean_rate > found.rate => ((routine.mean_rate, routine.actions.clone()), 1),
+                _ => {
+                    let rate = found.rate;
+                    ((rate, without_idle_steps_with(found.actions, obs, candidates, beliefs, &this.catalogue, &s)), 2)
+                }
+            }
+        };
+        let (mut best, mut plan) = best_plan;
+
+        // What it owes under an agreement competes with its plans.
+        if owes
+            && let Some((rate, action)) = self.duty_beating(obs, best)
         {
-            let actions = habit.actions.clone();
-            self.made.habit += 1;
-            return Choice::Plan(actions);
+            self.made.duty += 1;
+            best = rate;
+            plan = vec![action];
+            // Nothing below beats a duty except an offer; fall through to compare.
+            if let Some((with, terms)) = self.offer_beating(obs, best, rng) {
+                self.made.duty -= 1;
+                self.made.offered += 1;
+                self.last_offer = Some((with, terms.clone()));
+                return Choice::Offer { with, terms, days: None };
+            }
+            return Choice::Plan(plan);
         }
 
-        // Otherwise look: what a fresh search finds, against what is already known to work.
-        let found = search_with(obs, candidates, &self.catalogue, s, rng, beliefs, &|_, _| 0.0).swap_remove(0);
-        let known = self.routines.iter().filter(|r| can_do(r)).max_by(|a, b| a.mean_rate.total_cmp(&b.mean_rate));
+        // With people in view, an offer competes too: the best one is made if it beats the best plan.
+        if let Some((with, terms)) = self.offer_beating(obs, best.max(s.worth_doing_rate), rng) {
+            self.made.offered += 1;
+            self.last_offer = Some((with, terms.clone()));
+            return Choice::Offer { with, terms, days: None };
+        }
+
         // Nothing found or remembered is better than doing nothing: do nothing.
-        let best = known.map_or(found.rate, |r| r.mean_rate.max(found.rate));
         if best <= s.worth_doing_rate {
-            let wait = candidates.iter().copied().find(|a| matches!(a, Action::Wait { .. })).unwrap_or(Action::Wait { minutes: s.wait_minutes });
             self.made.idle += 1;
             return Choice::Plan(vec![wait]);
         }
-        match known {
-            Some(routine) if routine.mean_rate > found.rate => {
-                let actions = routine.actions.clone();
-                self.made.known += 1;
-                Choice::Plan(actions)
-            }
-            _ => {
-                self.made.searched += 1;
-                Choice::Plan(without_idle_steps_with(found.actions, obs, candidates, beliefs, &self.catalogue, s))
-            }
+        if by == 1 {
+            self.made.known += 1;
+        } else {
+            self.made.searched += 1;
         }
+        Choice::Plan(plan)
     }
 
     fn feedback(&mut self, before: &Observation, after: &Observation, done: &[Action], completed: bool) {
@@ -647,10 +725,18 @@ impl Brain for ReadableBrain {
     }
 
     /// A plan is dropped when a need starts to press that did not when the plan was made.
-    /// A need that pressed from the start was known about; the plan stands.
+    /// A need that pressed from the start was known about; the plan stands. It is also dropped
+    /// when something the agent owes has come within an hour of falling due meanwhile.
     fn carry_on(&mut self, start: &Observation, now: &Observation) -> bool {
         let (before, after) = (self.pressing(start), self.pressing(now));
-        !before.iter().zip(&after).any(|(was, is)| *is && !*was)
+        let due_soon = |o: &Observation| o.agreements.iter().any(|a| a.due.iter().any(|d| d.by.0 <= o.now.0.saturating_add(crate::units::HOUR)));
+        !before.iter().zip(&after).any(|(was, is)| *is && !*was) && !(due_soon(now) && !due_soon(start))
+    }
+
+    /// Terms put to it by another: it takes in what it has seen since, then answers.
+    fn consider(&mut self, obs: &Observation, proposal: &crate::agreement::Proposal, _rng: &mut SimRng) -> crate::agreement::Reply {
+        self.absorb(obs);
+        self.answer(obs, proposal)
     }
 
     /// What it thinks of another is its trust in them.

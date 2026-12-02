@@ -543,3 +543,294 @@ fn with_no_beliefs_nothing_changes() {
     o.holdings = holdings;
     assert_eq!(brain(&w).standing(&o), standing_of(&o, &w.catalogue, &w.settings));
 }
+
+// ---------------------------------------------------------------- Task 9
+
+use colony_core::brain::social::{harm_cost, value_of_terms};
+
+/// The social fixture with experiments off, so that what a brain does is what it judged best.
+fn calm_world(edit: impl FnOnce(&mut Catalogue, &mut Scenario, &mut Settings)) -> World {
+    build_social_with(1, BrainKind::Random, |cat, sc, s| {
+        s.experiment_base = 0.0;
+        s.experiment_urgency_gain = 0.0;
+        s.worth_doing_rate = 0.000001;
+        edit(cat, sc, s);
+    })
+    .world
+}
+
+fn need(w: &World, key: &str) -> usize {
+    w.catalogue.need(key).unwrap().index()
+}
+
+fn give_term(by: AgentId, to: AgentId, good: GoodId, units: f64, schedule: Schedule) -> Term {
+    Term { by, duty: Duty::Perform(Deed { good: Some(good), qty: Qty::from_f64(units), toward: Some(to), ..Deed::of(ActionKind::Give) }), schedule }
+}
+
+const ONCE: Schedule = Schedule::Once { within: 60 };
+const DAILY: Schedule = Schedule::Every { period: 1440 };
+
+/// Agent `a` as it sees things, holding exactly these goods, with every need full but those given.
+fn seeing(w: &World, a: AgentId, holds: &[(&str, f64)], lacks: &[(&str, f64)]) -> Observation {
+    let mut o = observe(w, a);
+    o.traits = Traits { iq: 115.0, eq: 0.5, risk_appetite: 0.5, scruples: 0.5 };
+    o.holdings.iter_mut().for_each(|q| *q = Qty::ZERO);
+    for (key, units) in holds {
+        o.holdings[good(&w.catalogue, key).index()] = Qty::from_f64(*units);
+    }
+    o.own = o.holdings.clone();
+    o.needs.iter_mut().for_each(|n| *n = 1.0);
+    for (key, fill) in lacks {
+        o.needs[need(w, key)] = *fill;
+    }
+    o
+}
+
+#[test]
+fn a_thirsty_agent_accepts_water_for_plants_it_has_too_many_of() {
+    let w = calm_world(|_, _, _| {});
+    let (water, plants) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"));
+    let o = seeing(&w, A1, &[("plants", 6.0)], &[("water", 0.1)]);
+    let offer = Proposal { from: A0, terms: vec![give_term(A1, A0, plants, 2.0, ONCE), give_term(A0, A1, water, 2.0, ONCE)], days: None };
+    let mut b = brain(&w);
+    let (comes, goes) = value_of_terms(&b, &o, A0, &offer.terms, None);
+    assert!(comes > goes && comes > 0.0, "{comes} against {goes}");
+    assert_eq!(colony_core::Brain::consider(&mut b, &o, &offer, &mut SimRng::seed_from_u64(1)), Reply::Accept);
+    // What is promised by someone not trusted at all is worth nothing.
+    let mut wary = brain(&w);
+    wary.trust.of = vec![(A0, 0.0)];
+    assert_ne!(colony_core::Brain::consider(&mut wary, &o, &offer, &mut SimRng::seed_from_u64(1)), Reply::Accept);
+}
+
+#[test]
+fn a_bad_offer_is_countered_then_refused() {
+    let w = calm_world(|_, _, _| {});
+    let (water, plants) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"));
+    // Thirsty and hungry: the plants matter to it too.
+    let o = seeing(&w, A1, &[("plants", 6.0)], &[("water", 0.1), ("food", 0.6)]);
+    let asks = |water_units: f64| Proposal { from: A0, terms: vec![give_term(A1, A0, plants, 6.0, ONCE), give_term(A0, A1, water, water_units, ONCE)], days: None };
+    let mut b = brain(&w);
+    let Reply::Counter(terms) = colony_core::Brain::consider(&mut b, &o, &asks(0.5), &mut SimRng::seed_from_u64(1)) else { panic!("expected a counter: {:?}", value_of_terms(&b, &o, A0, &asks(0.5).terms, None)) };
+    let Duty::Perform(mine) = terms[0].duty else { panic!() };
+    assert!(mine.qty < Qty::units(6) && mine.qty >= Qty::from_f64(6.0 * 0.25), "{:?}", mine.qty);
+    assert_eq!(terms[1], asks(0.5).terms[1], "what the other offers is left as it was");
+    assert_eq!(colony_core::Brain::consider(&mut b, &o, &asks(0.01), &mut SimRng::seed_from_u64(1)), Reply::Reject);
+    // A counter to its own offer is never countered again.
+    b.last_offer = Some((A0, asks(0.5).terms));
+    assert_eq!(colony_core::Brain::consider(&mut b, &o, &asks(0.5), &mut SimRng::seed_from_u64(1)), Reply::Reject);
+}
+
+/// Agent 0: thirsty, six plants and no water, with agent 1 in view carrying six water.
+fn wanting_water(w: &World) -> Observation {
+    let mut o = seeing(w, A0, &[("plants", 6.0)], &[("water", 0.1)]);
+    let water = good(&w.catalogue, "water");
+    o.people[0].carrying.iter_mut().for_each(|q| *q = Qty::ZERO);
+    o.people[0].carrying[water.index()] = Qty::units(6);
+    o
+}
+
+#[test]
+fn an_agent_with_a_surplus_and_a_lack_proposes() {
+    let w = calm_world(|_, sc, _| sc.objects.retain(|o| o.pos != at(2, 1)));
+    let o = wanting_water(&w);
+    let c = options(&o, &w.catalogue, &w.settings);
+    let mut offers = 0;
+    for seed in 0..50 {
+        let mut b = brain(&w);
+        if let Choice::Offer { with, terms, days } = b.decide(&o, &c, &mut SimRng::seed_from_u64(seed)) {
+            offers += 1;
+            let (comes, goes) = value_of_terms(&b, &o, with, &terms, days);
+            assert!(comes > goes, "seed {seed}: {comes} against {goes}: {terms:?}");
+            assert_eq!((with, terms.len()), (A1, 2));
+            assert_eq!(b.last_offer, Some((with, terms)));
+            assert_eq!(b.made.offered, 1);
+        }
+    }
+    assert!(offers >= 10, "{offers} of 50");
+}
+
+#[test]
+fn nobody_in_view_nothing_offered() {
+    let w = calm_world(|_, _, _| {});
+    let mut o = wanting_water(&w);
+    o.people.clear();
+    let c = options(&o, &w.catalogue, &w.settings);
+    for seed in 0..50 {
+        assert!(!matches!(brain(&w).decide(&o, &c, &mut SimRng::seed_from_u64(seed)), Choice::Offer { .. }));
+    }
+    // Not even as an experiment.
+    let eager = calm_world(|_, _, s| s.experiment_base = 1.0);
+    for seed in 0..20 {
+        assert!(!matches!(brain(&eager).decide(&o, &c, &mut SimRng::seed_from_u64(seed)), Choice::Offer { .. }));
+    }
+    // With someone in view, an experiment is an offer about half the time, whatever it is worth.
+    let o = wanting_water(&eager);
+    let tried = (0..40).filter(|seed| matches!(brain(&eager).decide(&o, &c, &mut SimRng::seed_from_u64(*seed)), Choice::Offer { .. })).count();
+    assert!((8..=32).contains(&tried), "{tried} of 40");
+}
+
+#[test]
+fn asking_adjusts_with_experience() {
+    let w = social_world();
+    let (water, plants) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"));
+    let mut b = brain(&w);
+    assert_eq!(b.ask_share, 0.5);
+    b.absorb(&knowing(&w, vec![(FactSource::Own, swap(A0, A1, (plants, 1.0), (water, 1.0)))]));
+    assert!(near(b.ask_share, 0.45), "accepted as made: it asks for more next time");
+    let mut o = knowing(&w, vec![(FactSource::Own, What::Declined { from: A0, by: A1 })]);
+    Arc::make_mut(&mut o.facts)[0].id = FactId(50);
+    b.absorb(&o);
+    assert!(near(b.ask_share, 0.5));
+    // Another's offer accepted or declined says nothing about what I can ask.
+    let mut o = knowing(&w, vec![(FactSource::Own, swap(A1, A0, (plants, 1.0), (water, 1.0))), (FactSource::Saw, What::Declined { from: A1, by: A2 })]);
+    Arc::make_mut(&mut o.facts)[0].id = FactId(51);
+    Arc::make_mut(&mut o.facts)[1].id = FactId(52);
+    b.absorb(&o);
+    assert!(near(b.ask_share, 0.5));
+}
+
+/// What agent 0 sees with this agreement with agent 1 in force, owing `due`.
+fn bound(mut o: Observation, terms: Vec<Term>, due: Vec<Due>) -> Observation {
+    o.agreements = Arc::new(vec![AgreementView { id: AgreementId(0), with: A1, terms, made: Minutes(0), ends: None, due }]);
+    o
+}
+
+#[test]
+fn a_duty_due_is_done_when_the_agreement_is_worth_keeping() {
+    let w = calm_world(|_, _, _| {});
+    let (water, plants) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"));
+    let mine = give_term(A0, A1, water, 1.0, DAILY);
+    let Duty::Perform(deed) = mine.duty else { panic!() };
+    let o = bound(seeing(&w, A0, &[("water", 2.0)], &[("food", 0.2)]), vec![mine, give_term(A1, A0, plants, 2.0, DAILY)], vec![Due { term: 0, deed, qty_left: Qty::units(1), minutes_left: 0, by: Minutes(DAY) }]);
+    let mut b = brain(&w);
+    let Choice::Plan(plan) = b.decide(&o, &options(&o, &w.catalogue, &w.settings), &mut SimRng::seed_from_u64(1)) else { panic!() };
+    assert_eq!(plan[0], Action::Give { to: A1, good: water, qty: Qty::units(1) });
+    assert_eq!(b.made.duty, 1);
+}
+
+#[test]
+fn scruples_decide_a_one_off_debt() {
+    let w = calm_world(|_, _, _| {});
+    let (water, plants) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"));
+    let mine = give_term(A0, A1, water, 1.0, ONCE);
+    let Duty::Perform(deed) = mine.duty else { panic!() };
+    let first_step = |scruples: f64| {
+        // It has had its side: it knows the other's term was kept.
+        // With water to spare, so that the one unit owed costs it next to nothing: only its scruples
+        // speak for giving it. (Holding two, giving one costs 1.2 in reserves, against scruples of 0.5.)
+        let mut o = bound(seeing(&w, A0, &[("water", 13.0), ("plants", 7.0)], &[]), vec![mine, give_term(A1, A0, plants, 2.0, ONCE)], vec![Due { term: 0, deed, qty_left: Qty::units(1), minutes_left: 0, by: Minutes(60) }]);
+        o.traits.scruples = scruples;
+        o.facts = Arc::new(vec![Fact { id: FactId(1), at: Minutes(0), source: FactSource::Own, detail: true, what: What::Kept { agreement: AgreementId(0), by: A1, term: 1 } }]);
+        let Choice::Plan(plan) = brain(&w).decide(&o, &options(&o, &w.catalogue, &w.settings), &mut SimRng::seed_from_u64(1)) else { panic!() };
+        plan[0]
+    };
+    assert_eq!(first_step(1.0), Action::Give { to: A1, good: water, qty: Qty::units(1) });
+    assert!(!matches!(first_step(0.0), Action::Give { .. }), "{:?}", first_step(0.0));
+}
+
+#[test]
+fn the_owner_watching_deters_a_taker() {
+    let takes = |owner_in_view: bool, scruples: f64, edit: fn(&mut Settings)| {
+        let w = calm_world(|_, _, s| edit(s));
+        let shelf = object_of(&w, "shelf");
+        let mut o = seeing(&w, A1, &[], &[("food", 0.5)]);
+        o.traits.scruples = scruples;
+        if !owner_in_view {
+            o.people.clear();
+        }
+        let choice = brain(&w).decide(&o, &options(&o, &w.catalogue, &w.settings), &mut SimRng::seed_from_u64(1));
+        matches!(choice, Choice::Plan(ref p) if p.iter().any(|a| matches!(a, Action::Take { from: Some(x), .. } if *x == shelf)))
+    };
+    assert!(!takes(true, 0.0, |s| s.retaliation_prior = 5.0), "the owner is watching");
+    assert!(takes(false, 0.0, |_| {}), "alone and without scruples");
+    assert!(!takes(false, 1.0, |s| s.scruple_take = 5.0), "alone, with scruples");
+}
+
+#[test]
+fn a_permit_removes_the_cost() {
+    let w = calm_world(|_, _, _| {});
+    let (shelf, plants) = (object_of(&w, "shelf"), good(&w.catalogue, "plants"));
+    let take = Action::Take { good: plants, from: Some(shelf) };
+    let b = brain(&w);
+    let o = seeing(&w, A1, &[], &[("food", 0.1)]);
+    assert!(harm_cost(&b, &o, &take) > 0.0);
+    assert_eq!(harm_cost(&b, &seeing(&w, A0, &[], &[]), &take), 0.0, "one's own shelf");
+    let permit = Term { by: A0, duty: Duty::Permit(Deed { object: Some(shelf), ..Deed::of(ActionKind::Take) }), schedule: ONCE };
+    let mut allowed = o.clone();
+    allowed.agreements = Arc::new(vec![AgreementView { id: AgreementId(0), with: A0, terms: vec![permit], made: Minutes(0), ends: None, due: vec![] }]);
+    assert_eq!(harm_cost(&b, &allowed, &take), 0.0);
+    assert!(harm_cost(&b, &allowed, &Action::Attack { target: A0 }) > 0.0, "a permit to take is no permit to attack");
+    // The owner in view makes being noticed certain; without anyone there, only scruples are left.
+    let mut alone = o.clone();
+    alone.people.clear();
+    assert!(harm_cost(&b, &alone, &take) < harm_cost(&b, &o, &take));
+    assert!(near(harm_cost(&b, &alone, &take), 0.5 * 0.5));
+}
+
+#[test]
+fn a_grudge_can_outweigh_the_cost_of_attacking() {
+    let w = calm_world(|_, _, s| s.grudge_gain = 10.0);
+    let mut o = seeing(&w, A0, &[], &[]);
+    o.traits.scruples = 0.0;
+    let mut b = brain(&w);
+    assert!(harm_cost(&b, &o, &Action::Attack { target: A1 }) > 0.0, "a stranger, trusted at 0.5");
+    b.trust.of = vec![(A1, 0.0)];
+    assert!(harm_cost(&b, &o, &Action::Attack { target: A1 }) < 0.0);
+}
+
+#[test]
+fn a_deal_that_paid_is_remembered_by_its_shape() {
+    let w = calm_world(|_, _, _| {});
+    let (water, plants) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"));
+    let mut b = brain(&w);
+    // Made while thirsty...
+    let mut then = seeing(&w, A0, &[("plants", 6.0)], &[("water", 0.1)]);
+    then.facts = knowing(&w, vec![(FactSource::Own, swap(A0, A1, (plants, 2.0), (water, 2.0)))]).facts;
+    b.absorb(&then);
+    assert_eq!(b.open_deals.len(), 1);
+    // ...and gone an hour later, with the thirst gone too.
+    let mut now = seeing(&w, A0, &[("plants", 4.0)], &[]);
+    now.now = Minutes(60);
+    b.decide(&now, &options(&now, &w.catalogue, &w.settings), &mut SimRng::seed_from_u64(1));
+    assert!(b.open_deals.is_empty());
+    assert_eq!(b.deals.len(), 1);
+    let m = &b.deals[0];
+    assert_eq!((m.runs, &m.shape.mine, &m.shape.theirs), (1, &vec![(ActionKind::Give, Some(plants))], &vec![(ActionKind::Give, Some(water))]));
+    assert!(m.mean_rate > 0.0);
+    let text = serde_json::to_string(&m.shape).unwrap();
+    assert!(!text.contains("qty") && !text.contains("toward"), "no quantity and no agent in a shape: {text}");
+}
+
+#[test]
+fn two_readable_brains_strike_a_deal_in_the_world() {
+    let mut struck = 0;
+    for seed in 1..=5 {
+        let mut sim = build_social_with(seed, BrainKind::Readable, |cat, sc, _| {
+            // Nothing to be had but what the two carry: no tap, an empty shelf, no endowment.
+            let tap = cat.object("tap").unwrap();
+            sc.objects.retain(|o| o.kind != tap);
+            sc.objects.iter_mut().for_each(|o| o.stored.clear());
+            sc.endowment.clear();
+        });
+        for a in [2, 3] {
+            scripted(&mut sim, a, vec![WAIT]);
+        }
+        let w = &mut sim.world;
+        let (water, plants) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"));
+        w.create(Place::Hands(A0), plants, Qty::units(6), Some(A0));
+        w.create(Place::Hands(A1), water, Qty::units(6), Some(A1));
+        let (thirst, hunger) = (need(w, "water"), need(w, "food"));
+        w.agents[0].needs.fill[thirst] = 0.1;
+        w.agents[1].needs.fill[hunger] = 0.1;
+        let mut v = VecSink::default();
+        sim.run_until(Minutes(2 * DAY), &mut v);
+        assert_eq!(sim.world.check_conservation(), Ok(()), "seed {seed}");
+        let agreed = v.events.iter().position(|e| matches!(e.kind, EventKind::Agreed { .. }));
+        let kept = agreed.map_or(0, |at| v.events[at..].iter().filter(|e| matches!(e.kind, EventKind::Kept { .. })).count());
+        println!("seed {seed}: agreed {}, declined {}, kept {}, broke {}", v.events.iter().filter(|e| matches!(e.kind, EventKind::Agreed { .. })).count(), v.events.iter().filter(|e| matches!(e.kind, EventKind::Declined { .. })).count(), v.events.iter().filter(|e| matches!(e.kind, EventKind::Kept { .. })).count(), v.events.iter().filter(|e| matches!(e.kind, EventKind::Broke { .. })).count());
+        if kept >= 2 {
+            struck += 1;
+        }
+    }
+    assert!(struck >= 3, "{struck} of 5 runs had an agreement followed by two terms kept");
+}

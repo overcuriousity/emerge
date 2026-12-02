@@ -123,6 +123,22 @@ pub struct Settings {
     pub trust_attacked: f64,
     pub hearsay_share: f64,
     pub belief_learning: f64,
+    pub offers_considered_per_depth: usize,
+    pub partners_base: usize,
+    pub partners_per_eq: f64,
+    pub agreement_horizon_days: f64,
+    pub ask_share_start: f64,
+    pub ask_step: f64,
+    pub offer_caution: f64,
+    pub counter_min: f64,
+    pub scruple_take: f64,
+    pub scruple_attack: f64,
+    pub scruple_breach: f64,
+    pub retaliation_prior: f64,
+    pub grudge_gain: f64,
+    pub enemy_trust: f64,
+    pub deal_review_days: u32,
+    pub max_deals: usize,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -191,6 +207,18 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("trust_attacked", s.trust_attacked),
         ("hearsay_share", s.hearsay_share),
         ("belief_learning", s.belief_learning),
+        ("partners_per_eq", s.partners_per_eq),
+        ("agreement_horizon_days", s.agreement_horizon_days),
+        ("ask_share_start", s.ask_share_start),
+        ("ask_step", s.ask_step),
+        ("offer_caution", s.offer_caution),
+        ("counter_min", s.counter_min),
+        ("scruple_take", s.scruple_take),
+        ("scruple_attack", s.scruple_attack),
+        ("scruple_breach", s.scruple_breach),
+        ("retaliation_prior", s.retaliation_prior),
+        ("grudge_gain", s.grudge_gain),
+        ("enemy_trust", s.enemy_trust),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
