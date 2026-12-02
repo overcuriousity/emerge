@@ -154,8 +154,28 @@ impl Simulation {
                     {
                         owners.insert(slot, owner);
                     }
-                    for owner in owners {
-                        sink.event(&Event { at, agent: id, kind: EventKind::Used { owner, permitted } });
+                    for owner in &owners {
+                        sink.event(&Event { at, agent: id, kind: EventKind::Used { owner: *owner, permitted } });
+                    }
+                    // A talk or a gift that came about is company for both, by what each thinks of the other.
+                    let with = match (action, outcome) {
+                        (Action::Talk { to, .. }, action::Outcome::Done) | (Action::Give { to, .. }, action::Outcome::Left { .. }) => Some(to),
+                        _ => None,
+                    };
+                    if let Some(other) = with {
+                        let (mine, theirs) = (self.brains[i].regard(other), self.brains[other.index()].regard(id));
+                        crate::knowledge::socialise(&mut self.world, id, other, mine, theirs);
+                    }
+                    // Whatever is done in a room can be noticed by those in it.
+                    if let Some(room) = self.world.agents[i].room {
+                        let to = match action {
+                            Action::Give { to, .. } | Action::Talk { to, .. } => Some(to),
+                            Action::Attack { target } => Some(target),
+                            _ => None,
+                        };
+                        let owner = if permitted { None } else { owners.first().copied() };
+                        let what = crate::knowledge::What::Did { actor: id, action, outcome, owner };
+                        crate::knowledge::notice(&mut self.world, room, id, to, what, at, &mut self.rng);
                     }
                     // An attack that hit: whatever the target was doing ends, then it is hurt.
                     if let (Action::Attack { target }, action::Outcome::Done) = (action, outcome) {
@@ -399,13 +419,23 @@ impl Simulation {
         if w.agents.iter().any(|a| !room_ok(a.room)) {
             return bad("an agent is in a room that does not exist");
         }
+        let action_ok = |action: &Action| match *action {
+            Action::Give { to, good, .. } => to.index() < n && good.index() < goods,
+            Action::Attack { target } => target.index() < n,
+            Action::Talk { to, .. } => to.index() < n,
+            _ => true,
+        };
+        let fact_ok = |f: &crate::knowledge::Fact| {
+            let crate::knowledge::What::Did { actor, action, owner, .. } = &f.what;
+            actor.index() < n && agent_ok(*owner) && action_ok(action) && !matches!(f.source, crate::knowledge::FactSource::Told(by) if by.index() >= n)
+        };
         let place_ok = |p: crate::world::Place| match p {
             crate::world::Place::Hands(a) => a.index() < n,
             crate::world::Place::Inputs(o) | crate::world::Place::Outputs(o) | crate::world::Place::Stored(o) => o.index() < w.objects.len(),
             crate::world::Place::Floor(r) => r.index() < rooms,
             crate::world::Place::Air => true,
         };
-        if w.lots.iter().any(|l| !place_ok(l.place) || l.good.index() >= goods || !agent_ok(l.owner)) || w.agents.iter().any(|a| a.used_of.iter().any(|o| o.index() >= n) || !agent_ok(a.hurt_by)) {
+        if w.lots.iter().any(|l| !place_ok(l.place) || l.good.index() >= goods || !agent_ok(l.owner)) || w.agents.iter().any(|a| a.used_of.iter().any(|o| o.index() >= n) || !agent_ok(a.hurt_by) || a.knowledge.iter().any(|f| !fact_ok(f))) {
             return bad("a lot names a place, a good or an owner that does not exist");
         }
         if w.breath_remainder.len() != needs || w.floor.len() != rooms || w.floor.iter().any(|f| f.len() != goods) || w.air.len() != goods {

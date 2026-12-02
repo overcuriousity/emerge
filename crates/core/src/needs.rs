@@ -28,7 +28,7 @@ impl Needs {
                 NeedKind::Drain | NeedKind::Pressure => start_fill,
                 // The world sets it from the air.
                 NeedKind::Ambient => 1.0,
-                NeedKind::Reserve => 0.0,
+                NeedKind::Reserve | NeedKind::Threat => 0.0,
             })
             .collect();
         Needs { fill, health: 1.0, stress: 0.0, at }
@@ -108,7 +108,7 @@ impl Needs {
         cat.needs
             .iter()
             .zip(&self.fill)
-            .position(|(def, fill)| def.kind != NeedKind::Reserve && *fill <= 0.0 && def.health_loss_per_day_when_empty > 0.0)
+            .position(|(def, fill)| !matches!(def.kind, NeedKind::Reserve | NeedKind::Threat) && *fill <= 0.0 && def.health_loss_per_day_when_empty > 0.0)
             .map(|i| NeedId(i as u16))
     }
 }

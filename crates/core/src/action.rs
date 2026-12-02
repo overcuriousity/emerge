@@ -42,6 +42,8 @@ pub enum Action {
     Attack { target: AgentId },
     /// Watch the room one stands in.
     Observe { minutes: u32 },
+    /// Tell someone in the same room a fact one knows.
+    Talk { to: AgentId, fact: crate::knowledge::FactId },
 }
 
 /// What kind of action it is, with its parameters left out.
@@ -63,6 +65,7 @@ pub enum ActionKind {
     Give,
     Attack,
     Observe,
+    Talk,
 }
 
 impl Action {
@@ -84,6 +87,7 @@ impl Action {
             Action::Give { .. } => ActionKind::Give,
             Action::Attack { .. } => ActionKind::Attack,
             Action::Observe { .. } => ActionKind::Observe,
+            Action::Talk { .. } => ActionKind::Talk,
         }
     }
 }
@@ -103,7 +107,8 @@ pub enum Outcome {
 /// Craft by recipe, Consume by good, Rest by option; then, per object the agent knows of in
 /// object order, GatherFrom, Put and Take by good, RestAt by option, Repair, its switch if it has
 /// processes, and Relieve; then Put, Take and Relieve on the floor and the switch of the room the
-/// agent is in; then, per person it takes in, a Give of each good held and an Attack; then
+/// agent is in; then, per person it takes in, a Give of each good held, an Attack, and a Talk for
+/// each of the newest few facts shown to it that this person did not tell it; then
 /// Observe by option; then one Wait. Never empty.
 pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
     let mut out = Vec::new();
@@ -136,6 +141,7 @@ pub fn candidates(w: &World, a: AgentId) -> Vec<Action> {
         for person in w.people(a) {
             out.extend(goods().map(|good| Action::Give { to: person, good, qty: w.agents[a.index()].holdings[good.index()].min(handful) }).filter(|action| possible(w, a, action)));
             out.push(Action::Attack { target: person });
+            out.extend(tellable(&shown_facts(w, a), person, w.settings.facts_offered).map(|fact| Action::Talk { to: person, fact }));
         }
         out.extend(w.settings.observe_options_minutes.iter().map(|m| Action::Observe { minutes: *m }));
     }
@@ -157,8 +163,19 @@ pub fn place_of(w: &World, a: AgentId, action: &Action) -> Option<Pos> {
         Action::Craft { recipe } => machine_for(w, a, recipe).and_then(at),
         Action::Gather { .. } | Action::Consume { .. } | Action::Rest { .. } | Action::Wait { .. } => None,
         // Between people everything happens where they stand: in the same room.
-        Action::Give { .. } | Action::Attack { .. } | Action::Observe { .. } => None,
+        Action::Give { .. } | Action::Attack { .. } | Action::Observe { .. } | Action::Talk { .. } => None,
     }
+}
+
+/// The facts an agent is shown: the newest `facts_shown` it knows, oldest first.
+pub fn shown_facts(w: &World, a: AgentId) -> Vec<crate::knowledge::Fact> {
+    let known = &w.agents[a.index()].knowledge;
+    known[known.len().saturating_sub(w.settings.facts_shown)..].to_vec()
+}
+
+/// Of the facts shown, the newest `limit` this person did not tell: what there is to tell them.
+pub fn tellable(shown: &[crate::knowledge::Fact], person: AgentId, limit: usize) -> impl Iterator<Item = crate::knowledge::FactId> + '_ {
+    shown.iter().rev().filter(move |f| f.source != crate::knowledge::FactSource::Told(person)).take(limit).map(|f| f.id)
 }
 
 /// The object a recipe tied to a kind of machine would be made at: the nearest one the agent knows
@@ -299,6 +316,7 @@ fn possible(w: &World, a: AgentId, action: &Action) -> bool {
         Action::Give { to, good, qty } => w.together(a, to) && good_ok(good) && qty > Qty::ZERO && agent.holdings[good.index()] > Qty::ZERO,
         Action::Attack { target } => w.together(a, target),
         Action::Observe { minutes } => agent.room.is_some() && w.settings.observe_options_minutes.contains(&minutes),
+        Action::Talk { to, fact } => w.together(a, to) && agent.knowledge.iter().any(|f| f.id == fact),
     }
 }
 
@@ -311,6 +329,7 @@ pub fn duration(w: &World, action: &Action) -> Minutes {
         Action::Rest { minutes } | Action::Wait { minutes } | Action::RestAt { minutes, .. } | Action::Observe { minutes } => minutes,
         Action::Give { .. } => w.settings.give_minutes,
         Action::Attack { .. } => w.settings.attack_minutes,
+        Action::Talk { .. } => w.settings.talk_minutes,
         Action::GatherFrom { .. } => w.settings.gather_minutes,
         Action::Put { .. } => w.settings.put_minutes,
         Action::Take { .. } => w.settings.take_minutes,
@@ -376,6 +395,7 @@ pub fn start(w: &mut World, a: AgentId, action: &Action) -> Minutes {
         | Action::Give { .. }
         | Action::Attack { .. }
         | Action::Observe { .. }
+        | Action::Talk { .. }
         | Action::Relieve { at: None } => {}
     }
     takes
@@ -466,6 +486,15 @@ pub fn finish(w: &mut World, a: AgentId, action: &Action, at: Minutes, rng: &mut
             // The giver's own go first and become the receiver's; what was another's stays theirs.
             w.shift(Place::Hands(a), Place::Hands(to), good, qty, Some(a), Some(to));
             Outcome::Left { good, qty }
+        }
+        Action::Talk { to, fact } => {
+            // The listener learns the fact as told by the speaker, unless it knows it already.
+            let Some(told) = w.agents[a.index()].knowledge.iter().find(|f| f.id == fact).cloned() else { return Outcome::Failed };
+            if !w.together(a, to) {
+                return Outcome::Failed;
+            }
+            w.learn(to, crate::knowledge::Fact { source: crate::knowledge::FactSource::Told(a), ..told });
+            Outcome::Done
         }
         Action::Attack { target } => {
             // One number, whether or not the target is still there. The run loop deals the injury.

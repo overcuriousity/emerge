@@ -204,3 +204,21 @@ weight = 10.0
 key = "club"
 weight = 1.0
 attack = 1.0
+
+# Met by talking with, giving to and receiving from people one thinks well of.
+[[need]]
+key = "belonging"
+level = 3
+kind = "drain"
+drain_per_day = 0.2
+felt_below = 0.8
+social_fill = 0.1
+
+# One's own estimate of what one stands to lose: falls with the attacks and the unpermitted uses
+# one suffered, saw or heard of, the more the more one owns.
+[[need]]
+key = "security"
+level = 2
+kind = "threat"
+per_incident = 0.25
+memory_days = 30

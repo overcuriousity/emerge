@@ -129,6 +129,9 @@ pub struct Observation {
     /// The people it takes in: of those in its room, the next few after its own ID.
     #[serde(default)]
     pub people: Vec<PersonView>,
+    /// The newest facts it knows, oldest first.
+    #[serde(default)]
+    pub facts: Arc<Vec<crate::knowledge::Fact>>,
 }
 
 pub fn observe(w: &World, a: AgentId) -> Observation {
@@ -141,6 +144,7 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
         .map(|(i, def)| match def.kind {
             NeedKind::Drain | NeedKind::Ambient | NeedKind::Pressure => agent.needs.fill[i],
             NeedKind::Reserve => 0.0,
+            NeedKind::Threat => crate::knowledge::threat_fill(w, a, def),
         })
         .collect::<Vec<f64>>();
     let mut needs = needs;
@@ -240,6 +244,7 @@ pub fn observe(w: &World, a: AgentId) -> Observation {
                 PersonView { id: p, doing: other.doing.map(|action| action.kind()), carrying: other.holdings.clone(), health: other.needs.health }
             })
             .collect(),
+        facts: Arc::new(crate::action::shown_facts(w, a)),
     }
 }
 
@@ -267,6 +272,11 @@ pub trait Brain {
     fn carry_on(&mut self, _start: &Observation, _now: &Observation) -> bool {
         true
     }
+    /// How much it thinks of another agent, 0 to 1: what company with them is worth to it. The
+    /// world asks after a talk or a gift and clamps the answer. Trust is the brain's own business.
+    fn regard(&self, _other: AgentId) -> f64 {
+        1.0
+    }
 }
 
 /// Picks any candidate with equal chance. The baseline every other brain should beat.
@@ -293,11 +303,29 @@ impl Brain for ScriptedBrain {
     fn feedback(&mut self, _: &Observation, _: &Observation, _: &[Action], _: bool) {}
 }
 
+/// Gives fixed answers to every question of the socket. For tests.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StubBrain {
+    pub choice: Choice,
+    pub regard: f64,
+}
+
+impl Brain for StubBrain {
+    fn decide(&mut self, _: &Observation, _: &[Action], _: &mut SimRng) -> Choice {
+        self.choice.clone()
+    }
+    fn feedback(&mut self, _: &Observation, _: &Observation, _: &[Action], _: bool) {}
+    fn regard(&self, _: AgentId) -> f64 {
+        self.regard
+    }
+}
+
 /// Every kind of brain that can sit in the socket. A new kind adds a variant here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum AnyBrain {
     Random(RandomBrain),
     Scripted(ScriptedBrain),
+    Stub(StubBrain),
     /// Boxed because it is far larger than the others.
     Readable(Box<readable::ReadableBrain>),
 }
@@ -307,6 +335,7 @@ impl Brain for AnyBrain {
         match self {
             AnyBrain::Random(b) => b.decide(obs, candidates, rng),
             AnyBrain::Scripted(b) => b.decide(obs, candidates, rng),
+            AnyBrain::Stub(b) => b.decide(obs, candidates, rng),
             AnyBrain::Readable(b) => b.decide(obs, candidates, rng),
         }
     }
@@ -314,6 +343,7 @@ impl Brain for AnyBrain {
         match self {
             AnyBrain::Random(b) => b.feedback(before, after, done, completed),
             AnyBrain::Scripted(b) => b.feedback(before, after, done, completed),
+            AnyBrain::Stub(b) => b.feedback(before, after, done, completed),
             AnyBrain::Readable(b) => b.feedback(before, after, done, completed),
         }
     }
@@ -321,6 +351,7 @@ impl Brain for AnyBrain {
         match self {
             AnyBrain::Random(b) => b.feedback_steps(states, done, completed),
             AnyBrain::Scripted(b) => b.feedback_steps(states, done, completed),
+            AnyBrain::Stub(b) => b.feedback_steps(states, done, completed),
             AnyBrain::Readable(b) => b.feedback_steps(states, done, completed),
         }
     }
@@ -328,7 +359,16 @@ impl Brain for AnyBrain {
         match self {
             AnyBrain::Random(b) => b.carry_on(start, now),
             AnyBrain::Scripted(b) => b.carry_on(start, now),
+            AnyBrain::Stub(b) => b.carry_on(start, now),
             AnyBrain::Readable(b) => b.carry_on(start, now),
+        }
+    }
+    fn regard(&self, other: AgentId) -> f64 {
+        match self {
+            AnyBrain::Random(b) => b.regard(other),
+            AnyBrain::Scripted(b) => b.regard(other),
+            AnyBrain::Stub(b) => b.regard(other),
+            AnyBrain::Readable(b) => b.regard(other),
         }
     }
 }

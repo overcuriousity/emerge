@@ -56,6 +56,9 @@ pub struct Agent {
     /// Who last injured it.
     #[serde(default)]
     pub hurt_by: Option<AgentId>,
+    /// What it knows: oldest first, at most `max_facts`.
+    #[serde(default)]
+    pub knowledge: Vec<crate::knowledge::Fact>,
 }
 
 /// A stand-in for a producing machine: it refills by itself up to a cap.
@@ -154,6 +157,9 @@ pub struct World {
     /// quantity vectors above stay the totals; these add up to them.
     #[serde(default)]
     pub lots: Vec<Lot>,
+    /// The ID the next fact gets.
+    #[serde(default)]
+    pub next_fact: u32,
 }
 
 impl World {
@@ -201,6 +207,7 @@ impl World {
                 used_of: Vec::new(),
                 doing: None,
                 hurt_by: None,
+                knowledge: Vec::new(),
             });
             let agent = agents.last_mut().expect("just pushed");
             agent.room = station.room_at(agent.pos);
@@ -259,7 +266,7 @@ impl World {
         }
 
         let breath_remainder = vec![0; catalogue.needs.len()];
-        let mut w = World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, last_tick: Minutes(0), breath_remainder, lots: Vec::new() };
+        let mut w = World { now: Minutes(0), settings, catalogue, agents, sources, ledger, station, objects, floor, air, grid_up: true, last_tick: Minutes(0), breath_remainder, lots: Vec::new(), next_fact: 0 };
         // Whose everything is at the start: what one holds is one's own, what an object holds is
         // its owner's, the air is nobody's.
         w.adopt_totals();
@@ -718,7 +725,7 @@ impl World {
             }
             Action::Gather { .. } | Action::Consume { .. } | Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } => None,
             // What is done to a person, or to nothing, touches nobody's thing.
-            Action::Give { .. } | Action::Attack { .. } | Action::Observe { .. } => None,
+            Action::Give { .. } | Action::Attack { .. } | Action::Observe { .. } | Action::Talk { .. } => None,
         };
         owner.filter(|o| *o != a)
     }

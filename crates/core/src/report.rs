@@ -56,6 +56,7 @@ fn describe(action: &Action, outcome: &Outcome, began: Minutes, ended: Minutes, 
         Action::Give { to, good: g, .. } => format!("give {} to agent {}", amount(g), to.0),
         Action::Attack { target } => format!("attack agent {}", target.0),
         Action::Observe { minutes } => format!("watch the room {minutes} min"),
+        Action::Talk { to, .. } => format!("tell agent {} something", to.0),
     };
     match outcome {
         Outcome::Failed => format!("{text} (failed)"),

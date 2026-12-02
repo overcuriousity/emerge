@@ -92,6 +92,18 @@ pub struct Settings {
     pub attack_hit_chance: f64,
     pub observe_options_minutes: Vec<u32>,
     pub people_seen: usize,
+    pub talk_minutes: u32,
+    pub max_facts: usize,
+    pub facts_shown: usize,
+    pub facts_offered: usize,
+    pub notice_chance_observing: f64,
+    pub notice_chance_idle: f64,
+    pub notice_chance_busy: f64,
+    pub notice_chance_asleep: f64,
+    pub threat_hearsay_share: f64,
+    pub threat_wealth_gain: f64,
+    pub threat_wealth_units: f64,
+    pub skill_gain_per_observation: f64,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -140,6 +152,14 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("worth_doing_rate", s.worth_doing_rate),
         ("attack_injury", s.attack_injury),
         ("attack_hit_chance", s.attack_hit_chance),
+        ("notice_chance_observing", s.notice_chance_observing),
+        ("notice_chance_idle", s.notice_chance_idle),
+        ("notice_chance_busy", s.notice_chance_busy),
+        ("notice_chance_asleep", s.notice_chance_asleep),
+        ("threat_hearsay_share", s.threat_hearsay_share),
+        ("threat_wealth_gain", s.threat_wealth_gain),
+        ("threat_wealth_units", s.threat_wealth_units),
+        ("skill_gain_per_observation", s.skill_gain_per_observation),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
@@ -148,7 +168,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         }
     }
     // Every action must take at least one minute, or time would not advance.
-    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes), ("put_minutes", s.put_minutes), ("take_minutes", s.take_minutes), ("infrastructure_tick_minutes", s.infrastructure_tick_minutes), ("operate_minutes", s.operate_minutes), ("repair_minutes", s.repair_minutes), ("relieve_minutes", s.relieve_minutes), ("give_minutes", s.give_minutes), ("attack_minutes", s.attack_minutes)];
+    let durations = [("gather_minutes", s.gather_minutes), ("consume_minutes", s.consume_minutes), ("wait_minutes", s.wait_minutes), ("put_minutes", s.put_minutes), ("take_minutes", s.take_minutes), ("infrastructure_tick_minutes", s.infrastructure_tick_minutes), ("operate_minutes", s.operate_minutes), ("repair_minutes", s.repair_minutes), ("relieve_minutes", s.relieve_minutes), ("give_minutes", s.give_minutes), ("attack_minutes", s.attack_minutes), ("talk_minutes", s.talk_minutes)];
     for (name, value) in durations {
         if value == 0 {
             return Err(invalid(F, name, "must be at least 1"));
@@ -158,8 +178,10 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
     if !positive(s.search_iq_step) || !positive(s.noise_iq_scale) || s.search_depth_max == 0 || s.noise_min > s.noise_max {
         return Err(invalid(F, "search", "search_iq_step and noise_iq_scale must be above 0, search_depth_max at least 1, noise_min at most noise_max"));
     }
-    if s.attack_hit_chance > 1.0 {
-        return Err(invalid(F, "attack_hit_chance", "is a chance: at most 1"));
+    for (name, chance) in [("attack_hit_chance", s.attack_hit_chance), ("notice_chance_observing", s.notice_chance_observing), ("notice_chance_idle", s.notice_chance_idle), ("notice_chance_busy", s.notice_chance_busy), ("notice_chance_asleep", s.notice_chance_asleep)] {
+        if chance > 1.0 {
+            return Err(invalid(F, name, "is a chance: at most 1"));
+        }
     }
     if s.observe_options_minutes.is_empty() || s.observe_options_minutes.contains(&0) {
         return Err(invalid(F, "observe_options_minutes", "needs at least one value, each at least 1"));
@@ -191,6 +213,8 @@ pub enum NeedKind {
     Reserve,
     /// The same for everyone: how much of a good the station air holds against what all breathe.
     Ambient,
+    /// Computed from what the agent knows: the attacks and unpermitted uses it suffered, saw or heard of.
+    Threat,
     /// Falls as other needs are met and is refilled by relieving oneself, which makes a good.
     Pressure,
 }
@@ -228,6 +252,14 @@ pub struct NeedDef {
     /// Waste lying in the room drags this need down.
     #[serde(default)]
     pub fouled: bool,
+    /// Fill gained from a talk or a gift, times what one thinks of the other.
+    #[serde(default)]
+    pub social_fill: f64,
+    /// Threat: how much each incident known of takes off, and for how many days it is remembered.
+    #[serde(default)]
+    pub per_incident: f64,
+    #[serde(default)]
+    pub memory_days: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -386,6 +418,12 @@ struct RawNeed {
     pressure_per_fill: f64,
     #[serde(default)]
     fouled: bool,
+    #[serde(default)]
+    social_fill: f64,
+    #[serde(default)]
+    per_incident: f64,
+    #[serde(default)]
+    memory_days: f64,
 }
 
 fn one() -> f64 {
@@ -466,9 +504,10 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             "reserve" => NeedKind::Reserve,
             "ambient" => NeedKind::Ambient,
             "pressure" => NeedKind::Pressure,
+            "threat" => NeedKind::Threat,
             other => return Err(invalid(F, entry, format!("unknown kind \"{other}\""))),
         };
-        if ![n.drain_per_day, n.health_loss_per_day_when_empty, n.rest_fill_per_hour, n.target_days, n.walk_drain_factor, n.per_agent_per_day, n.per_fill, n.pressure_per_fill].into_iter().all(ok_rate) {
+        if ![n.drain_per_day, n.health_loss_per_day_when_empty, n.rest_fill_per_hour, n.target_days, n.walk_drain_factor, n.per_agent_per_day, n.per_fill, n.pressure_per_fill, n.social_fill, n.per_incident, n.memory_days].into_iter().all(ok_rate) {
             return Err(invalid(F, entry, "rates must be non-negative numbers"));
         }
         if !(n.felt_below > 0.0 && n.felt_below <= 1.0) || !(0.0..=1.0).contains(&n.stress_damping) {
@@ -495,6 +534,9 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             fed_by: Vec::new(),
             pressure_per_fill: n.pressure_per_fill,
             fouled: n.fouled,
+            social_fill: n.social_fill,
+            per_incident: n.per_incident,
+            memory_days: n.memory_days,
         });
     }
     let need_keys: Vec<String> = needs.iter().map(|n| n.key.clone()).collect();

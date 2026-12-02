@@ -12,8 +12,8 @@ use crate::sim::Simulation;
 use crate::units::{AgentId, Minutes, NeedId};
 
 /// The order of `Summary::minutes_by_action`.
-pub const ACTION_NAMES: [&str; SLOTS] = ["gather", "craft", "consume", "rest", "wait", "walk", "put", "take", "operate", "repair", "relieve", "give", "attack", "observe"];
-const SLOTS: usize = 14;
+pub const ACTION_NAMES: [&str; SLOTS] = ["gather", "craft", "consume", "rest", "wait", "walk", "put", "take", "operate", "repair", "relieve", "give", "attack", "observe", "talk"];
+const SLOTS: usize = 15;
 
 fn action_slot(action: &Action) -> usize {
     match action {
@@ -31,6 +31,7 @@ fn action_slot(action: &Action) -> usize {
         Action::Give { .. } => 11,
         Action::Attack { .. } => 12,
         Action::Observe { .. } => 13,
+        Action::Talk { .. } => 14,
     }
 }
 

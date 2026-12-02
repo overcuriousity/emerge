@@ -43,6 +43,7 @@ fn minutes_of(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings)
         Action::Rest { minutes } | Action::Wait { minutes } | Action::RestAt { minutes, .. } | Action::Observe { minutes } => minutes,
         Action::Give { .. } => s.give_minutes,
         Action::Attack { .. } => s.attack_minutes,
+        Action::Talk { .. } => s.talk_minutes,
         Action::Move { .. } => 0,
         Action::Put { .. } => s.put_minutes,
         Action::Take { .. } => s.take_minutes,
@@ -497,7 +498,7 @@ pub fn forecast(obs: &Observation, action: &Action, cat: &Catalogue, s: &Setting
                 }
             }
         }
-        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } | Action::Attack { .. } | Action::Observe { .. } => {}
+        Action::Rest { .. } | Action::Wait { .. } | Action::Move { .. } | Action::Attack { .. } | Action::Observe { .. } | Action::Talk { .. } => {}
     }
 
     pass_time(&mut out, &mut needs, obs.now, cat, s);
@@ -606,6 +607,7 @@ pub fn options(obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Action> 
         for person in &obs.people {
             out.extend(goods().filter(|g| obs.holdings[g.index()] > Qty::ZERO).map(|good| Action::Give { to: person.id, good, qty: obs.holdings[good.index()].min(handful) }));
             out.push(Action::Attack { target: person.id });
+            out.extend(crate::action::tellable(&obs.facts, person.id, s.facts_offered).map(|fact| Action::Talk { to: person.id, fact }));
         }
         out.extend(s.observe_options_minutes.iter().map(|m| Action::Observe { minutes: *m }));
     }
@@ -656,6 +658,7 @@ pub fn offered(obs: &Observation, action: &Action, cat: &Catalogue, s: &Settings
         }
         Action::Attack { target } => obs.room.is_some() && obs.people.iter().any(|p| p.id == target),
         Action::Observe { minutes } => obs.room.is_some() && s.observe_options_minutes.contains(&minutes),
+        Action::Talk { to, fact } => obs.room.is_some() && obs.people.iter().any(|p| p.id == to) && crate::action::tellable(&obs.facts, to, s.facts_offered).any(|f| f == fact),
         Action::Move { .. } => false,
     }
 }

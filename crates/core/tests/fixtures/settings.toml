@@ -103,3 +103,22 @@ attack_hit_chance = 0.8
 observe_options_minutes = [60, 240]
 # How many of those present an agent takes in: the next so many after its own ID.
 people_seen = 8
+
+# Knowledge. An agent keeps at most max_facts, is shown the newest facts_shown, and is offered
+# the newest facts_offered of those to tell each person.
+talk_minutes = 5
+max_facts = 64
+facts_shown = 16
+facts_offered = 3
+# The chance that someone present notices a finished action, by what they are doing themselves.
+notice_chance_observing = 0.95
+notice_chance_idle = 0.5
+notice_chance_busy = 0.2
+notice_chance_asleep = 0.02
+# Security: what one only saw or heard of counts this share of what one suffered; what one owns
+# scales it by 1 + gain x min(1, units owned / units).
+threat_hearsay_share = 0.3
+threat_wealth_gain = 1.0
+threat_wealth_units = 50.0
+# Skill gained by watching someone more skilled.
+skill_gain_per_observation = 0.002
