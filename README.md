@@ -2,19 +2,26 @@
 
 A headless simulation of a space colony in which every inhabitant is an individual agent with its own needs, property, skills and decisions.
 Nothing an agent does for a living is scripted: the code contains only primitive actions, and occupations are meant to emerge from them.
-This repository holds stages 1 and 2 of five: the brain socket, valuation and the first brain (stage 1, 20 agents and no space), and the station (stage 2): a tile grid of rooms, machines that run by themselves on a shared power grid, shared air, water chemistry, a mining probe, furniture, waste and decay, with agents who walk.
+This repository holds stages 1 to 3: the brain socket, valuation and the first brain (stage 1, 20 agents and no space); the station (stage 2), a tile grid of rooms, machines that run by themselves, and shared air and power; and what goes on between people (stage 3): whose a thing is, giving, attacking, watching, talking, knowledge, agreements, trust, offers, and a reporting layer that reads a run for what people live from and whether a good serves as money.
+
+**Where it stands (Dec 2, 2026).** The station does not yet keep its people alive: in the last measurement the last of twenty founders died between day 80 and day 90, of thirst. So stage 3's question, whether occupations and a medium of exchange emerge, is not answered. The next stage (3b) proves and tunes the world with scripted agents before any brain is judged against it. See the stage 3 findings.
 
 - Design: `docs/superpowers/specs/2026-12-01-colony-core-design.md`
 - What is deferred: `docs/roadmap.md`
-- Stage 2 findings and handover: `docs/superpowers/stage-2-findings.md`
-- Plans: `docs/superpowers/plans/2026-12-01-stage-1-brain-and-valuation.md`, `docs/superpowers/plans/2026-12-01-stage-2-station.md`
+- Stage 3 findings and handover: `docs/superpowers/stage-3-findings.md` (stage 2: `docs/superpowers/stage-2-findings.md`)
+- Every ruling and measurement of stage 3 as it was made: `docs/superpowers/stage-3-ledger.md`
+- Plans: `docs/superpowers/plans/2026-12-01-stage-1-brain-and-valuation.md`, `docs/superpowers/plans/2026-12-01-stage-2-station.md`, `docs/superpowers/plans/2026-12-01-stage-3-exchange.md`
 
 ## Run
 
 ```sh
 cargo run --release -p colony -- run --seed 1 --days 365                                # stage 1 harness
 cargo run --release -p colony -- run --scenario scenarios/station.toml --days 30        # the station
+cargo run --release -p colony -- report --events events.jsonl --scenario scenarios/station.toml --chronicle
+cargo run --release -p colony -- sweep --scenario scenarios/station.toml --days 30 --seeds 1-4 --out sweep.jsonl
 ```
+
+A simulated day of the station takes roughly 20 to 60 seconds on one core, depending on the machine, the seed and how many are alive.
 
 Options of `colony run`:
 
@@ -29,6 +36,13 @@ Options of `colony run`:
 | `--decisions FILE` | none | Write every decision: what the brain saw, its options, its choice. |
 | `--save FILE` | none | Save the whole state when the run ends. |
 | `--resume FILE` | none | Continue from a saved state. |
+| `--thresholds FILE` | `data/thresholds.toml` | What the report counts as roles, money and a living population. |
+
+`colony run` ends with a summary, the state of the world (what people hold, how full their needs are, the air, the grid, the worst machine) and the report: what people live from, what is passed on, exchanges and their ratios, deaths, terms kept and broken.
+
+`colony report --events FILE --scenario FILE [--catalogue FILE] [--thresholds FILE] [--chronicle]` makes the same report from an event file; `--chronicle` adds one line per death, agreement, broken term, grid failure and arrival.
+
+`colony sweep --scenario FILE --days N --seeds A-B [--set key=v1,v2,...]... [--settings FILE] [--thresholds FILE] [--jobs J] [--out FILE]` runs every combination of the values given on every seed, side by side, and writes one line of JSON per run in run order: the settings changed, the seed, the report, the event hash, the seconds, or an error. It says when each run is done, and ends with a table of how many seeds said yes to roles, money and population. The thresholds shipped are placeholders: the owner sets them once a colony lives long enough to be read.
 
 A problem with a data file is reported with the file, the entry and the key, and the program exits with status 2.
 
@@ -40,7 +54,9 @@ A problem with a data file is reported with the file, the entry and the key, and
 | `data/catalogue.toml` | Needs, goods and recipes of the stage 1 harness. Adding a type means editing a catalogue. |
 | `data/station-catalogue.toml` | The station's catalogue: the stage 1 types plus air, relief, the station goods, recipes made at machines, and every kind of machine and furniture. |
 | `scenarios/harness.toml` | Stage 1: the starting population, what each agent owns and knows, and the sources that refill by themselves. |
-| `scenarios/station.toml` | Stage 2, "founders who know how to survive": 40 agents, the map, rooms and owners, machines, stocks, and the routines the founders know. |
+| `scenarios/station.toml` | "Founders who know how to survive": 20 agents, the map, rooms and owners (the air machine and the generator are agent 6's, the panels agent 7's), machines, stocks, the routines the founders know, the contributions agreed for air and power, and who may come later. |
+| `scenarios/air.toml` | The isolated experiment on paying for air: twelve agents, one owner of the air machine, eleven contributions. |
+| `data/thresholds.toml` | What the report counts as roles, money and a living population. Placeholders. |
 
 The two catalogues are separate because the harness has no air, no rooms and no beds: the station's needs would kill its agents.
 A scenario names the catalogue it is written for (`catalogue = ...`); the command line loads that one unless `--catalogue` is given.
@@ -128,12 +144,33 @@ Some of what the story shows is the brain at its weakest: goods put on the floor
 
 ```sh
 cargo test --release
-cargo test --release -- --ignored   # adds the 50-year run, a few minutes
+cargo test --release -- --ignored   # adds the 50-year run, the measurements and the tracing harness; hours
 ```
+
+The whole suite takes about an hour: a simulated day of the station costs about half a minute, and several tests run days of it.
+`crates/core/tests/probe.rs` is the tracing harness stage 3's deaths were traced with: ignored tests that print and assert nothing.
 
 Use `--release`: the acceptance tests simulate several years and are very slow otherwise.
 
 ## Measured
+
+### Stage 3: the station with people who deal with one another
+
+Shipped station, twenty founders, seeds 1 to 3. Founders alive by day, after the last fix of the stage:
+
+| seed | day 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 | 90 |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 20 | 19 | 18 | 15 | 12 | 11 | 10 | 3 | 0 |
+| 2 | 20 | 20 | 20 | 8 | 5 | 4 | 2 | 1 | 1 |
+| 3 | 20 | 20 | 20 | 19 | 7 | 5 | 4 | 4 | 3 |
+
+Every founder who died, died of thirst. The stored water lasts to about day 30 to 40; after that ice is fetched from the probe and melted too slowly for twenty. At the start of the stage's tracing the same station (then with forty founders) was dead by day 20 to 30, of the air.
+
+Nine defects were traced and fixed on the way; the findings list them. Most were in the readable brain: an error of estimate that turned a loss into a gain, a forecast that did not see a switch reach the grid, a valuation in which more in hand could be worse, routines ranked by a stale number, a search in which many ways of resting crowded out melting ice. Three were in the world and what agents are shown of it, the same one three times over: people did not know of the common store.
+
+Skill (the owner's ruling: becoming good at something pays). On the physics alone, six crafts a day for ninety days: one who only cooks makes 1.97 meals a craft, one who both cooks and melts 1.52. Before, skill only made a craft fail less often and never faded, and the gain was under five percent.
+
+Speed. Ten days of seed 1 take 251 s on a quiet core of the build machine (Xeon 2.1 GHz): 22,389 decisions at 11 ms. A day late in a run costs more per decision (26 ms on day 24), and seeds differ by a factor of two. On a Ryzen 5 7600, day 1 takes 18.5 s. The search's own forecasts are 93 percent of the time: an agent weighs about a hundred options a decision, several steps deep. Nothing was found that makes it faster and leaves the results as they are. A simulated year is hours; the plan's ten-year sweeps were not run.
 
 ### Stage 3, Task 10: does paying for air hold?
 
