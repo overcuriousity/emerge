@@ -538,3 +538,65 @@ fn a_blackout_reports_each_stop_once() {
     let stops = infra(&events, |e| matches!(e, InfraEvent::Stopped { object, why: Stop::NoPower } if w.objects[object.index()].kind == hydro));
     assert_eq!(stops, 2, "{events:?}");
 }
+
+// ---------------------------------------------------------------- Stage 3, Task 1: goods that leak
+
+/// The fixture station with hydrogen leaking at `per_day`, and ten units in agent 0's hands, in
+/// the tap's output buffer and on the floor of room 2.
+fn leaking(per_day: f64) -> World {
+    let mut w = station(|cat, _| {
+        let hydrogen = cat.good("hydrogen").unwrap();
+        cat.goods[hydrogen.index()].leak_per_day = per_day;
+    });
+    let hydrogen = good(&w.catalogue, "hydrogen");
+    let tap = object_of(&w, "tap");
+    let ten = Qty::units(10);
+    w.agents[0].holdings[hydrogen.index()] = ten;
+    w.objects[tap.index()].outputs[hydrogen.index()] = ten;
+    w.floor[2][hydrogen.index()] = ten;
+    w.ledger.add_inflow(hydrogen, Qty::units(30));
+    w
+}
+
+#[test]
+fn a_leaking_good_dwindles_wherever_it_is() {
+    let mut w = leaking(0.1);
+    let hydrogen = good(&w.catalogue, "hydrogen");
+    let tap = object_of(&w, "tap");
+    tick(&mut w, Minutes(DAY), &mut rng());
+    for slots in [&w.agents[0].holdings, &w.objects[tap.index()].outputs, &w.floor[2]] {
+        assert_eq!(slots[hydrogen.index()], Qty::units(9));
+    }
+    assert_eq!(w.ledger.outflow[hydrogen.index()], Qty::units(3), "a leak is a declared loss");
+    assert_eq!(w.check_conservation(), Ok(()));
+}
+
+#[test]
+fn a_good_that_does_not_leak_draws_no_random_number() {
+    let mut w = leaking(0.0);
+    let hydrogen = good(&w.catalogue, "hydrogen");
+    let mut r = rng();
+    tick_to(&mut w, DAY, &mut r);
+    assert_eq!(w.agents[0].holdings[hydrogen.index()], Qty::units(10));
+    assert_eq!(r, rng(), "the generator was drawn from");
+    // A leaking one does draw, to round small amounts.
+    let mut w = leaking(0.1);
+    tick_to(&mut w, DAY, &mut r);
+    assert_ne!(r, rng());
+}
+
+#[test]
+fn the_forecast_sees_the_leak() {
+    let mut w = leaking(0.1);
+    let hydrogen = good(&w.catalogue, "hydrogen");
+    let tap = object_of(&w, "tap");
+    let before = observe(&w, AgentId(0));
+    let f = forecast(&before, &Action::Rest { minutes: 480 }, &w.catalogue, &w.settings);
+    let seen = colony_core::brain::model::settled(&f, &w.catalogue);
+    tick_to(&mut w, 480, &mut rng());
+    let (in_hand, in_tap) = (w.agents[0].holdings[hydrogen.index()].as_f64(), w.objects[tap.index()].outputs[hydrogen.index()].as_f64());
+    assert!(in_hand < 9.75 && in_tap < 9.75, "a third of a day at a tenth a day: {in_hand}, {in_tap}");
+    assert!((f.holdings[hydrogen.index()].as_f64() - in_hand).abs() < 0.02, "in hand: forecast {:?}, world {in_hand}", f.holdings[hydrogen.index()]);
+    let view = seen.iter().find(|v| v.id == tap).unwrap();
+    assert!((view.outputs[hydrogen.index()].as_f64() - in_tap).abs() < 0.02, "in the tap: forecast {:?}, world {in_tap}", view.outputs[hydrogen.index()]);
+}

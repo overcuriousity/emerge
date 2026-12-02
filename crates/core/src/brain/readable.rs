@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::action::Action;
 use crate::brain::valuation::Beliefs;
 use crate::brain::{Brain, Choice, Observation};
-use crate::brain::model::{forecast, options};
-use crate::brain::valuation::{distress, potential, presses, standing_units};
+use crate::brain::model::{forecast, offered, options};
+use crate::brain::valuation::{RouteMemo, distress, potential_tiers_with, presses, standing_tiers};
 use crate::data::{Catalogue, RoutineDef, Settings, StepDef};
-use crate::units::{NeedId, ObjectId, ObjectTypeId};
+use crate::units::{Minutes, NeedId, ObjectId, ObjectTypeId};
 use crate::world::SimRng;
 
 /// How many steps ahead an agent of this IQ looks.
@@ -37,20 +37,30 @@ pub struct Scored {
 }
 
 /// How well off the agent judges itself in a state: needs, and part of what its goods could become.
-fn standing_of(o: &Observation, cat: &Catalogue, s: &Settings) -> f64 {
-    standing_units(&o.needs, &potential(&o.holdings, o, cat, s), o.stress, cat, s)
+pub fn standing_of(o: &Observation, cat: &Catalogue, s: &Settings) -> f64 {
+    standing_with(o, cat, s, None)
+}
+
+/// As [`standing_of`], with a memo of routes shared by the forecasts of one search.
+fn standing_with(o: &Observation, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> f64 {
+    let (direct, tiers) = potential_tiers_with(&o.holdings, o, cat, s, memo);
+    standing_tiers(&o.needs, &direct, &tiers, o.stress, cat, s)
 }
 
 /// What one step gained: how much better off `next` is than having done nothing for the same time
 /// since `prev` (needs drained, and whatever else time does: the air breathed, food spoiled, a
 /// fouled room), so that only the step's own effect counts. `next_standing` is `standing_of(next)`.
 fn step_gain(prev: &Observation, next: &Observation, next_standing: f64, cat: &Catalogue, s: &Settings) -> f64 {
-    let minutes = next.now.0.saturating_sub(prev.now.0);
+    next_standing - idle_standing(prev, next.now.0.saturating_sub(prev.now.0), cat, s, None)
+}
+
+/// How well off the agent would be after doing nothing for `minutes` from `prev`.
+fn idle_standing(prev: &Observation, minutes: u64, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> f64 {
     if minutes == 0 {
-        return next_standing - standing_of(prev, cat, s);
+        return standing_with(prev, cat, s, memo);
     }
     let idle = forecast(prev, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s);
-    next_standing - standing_of(&idle, cat, s)
+    standing_with(&idle, cat, s, memo)
 }
 
 /// The gain per minute along a sequence of states, one per step and the last after it: each step
@@ -93,11 +103,24 @@ pub fn search(obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Set
     let noise = Normal::new(0.0, sd).unwrap_or_else(|_| Normal::new(0.0, 0.0).expect("zero deviation is valid"));
 
     let mut found = 0;
+    let mut memo = RouteMemo::default();
     let mut extend = |from: &[Action], state: &Observation, gain_so_far: f64, steps: &[Action], rng: &mut SimRng| -> Vec<Node> {
         let mut out = Vec::new();
+        // What idling from this state for so many minutes would leave: the same for every step of
+        // that length, so worked out once. (Speed only; the numbers are those of `step_gain`.)
+        let mut idle: Vec<(u64, f64)> = Vec::new();
         for step in steps.iter().filter(|a| !matches!(a, Action::Wait { .. })) {
             let next = forecast(state, step, cat, s);
-            let gain = gain_so_far + step_gain(state, &next, standing_of(&next, cat, s), cat, s);
+            let minutes = next.now.0.saturating_sub(state.now.0);
+            let baseline = match idle.iter().find(|(m, _)| *m == minutes) {
+                Some((_, standing)) => *standing,
+                None => {
+                    let standing = idle_standing(state, minutes, cat, s, Some(&mut memo));
+                    idle.push((minutes, standing));
+                    standing
+                }
+            };
+            let gain = gain_so_far + (standing_with(&next, cat, s, Some(&mut memo)) - baseline);
             let minutes = next.now.0.saturating_sub(obs.now.0);
             let rate = if minutes == 0 { 0.0 } else { gain / minutes as f64 } * (1.0 + noise.sample(rng));
             let mut actions = from.to_vec();
@@ -281,6 +304,13 @@ pub struct ReadableBrain {
     /// object of the same kind when the one it names is out of sight.
     #[serde(default)]
     pub object_kinds: Vec<(ObjectId, ObjectTypeId)>,
+    /// How many routines it was given and has never carried out: the first so many of `routines`.
+    /// They are not ranked against what it has tried, and fade when left unused.
+    #[serde(default)]
+    pub untried: usize,
+    /// When it was given them.
+    #[serde(default)]
+    pub untried_since: Minutes,
     catalogue: Catalogue,
     settings: Settings,
 }
@@ -294,6 +324,8 @@ impl ReadableBrain {
             last: None,
             made: DecisionCounts::default(),
             object_kinds: Vec::new(),
+            untried: 0,
+            untried_since: Minutes(0),
             catalogue: cat.clone(),
             settings: s.clone(),
         }
@@ -334,6 +366,7 @@ impl ReadableBrain {
                     self.routines.len() - 1
                 }
             };
+            let index = self.now_tried(index);
             self.record(index, rate);
             self.last = Some(index);
             self.forget_beyond_limit();
@@ -359,7 +392,14 @@ impl ReadableBrain {
         self.learn_objects(obs);
         for def in routines {
             if let Some(actions) = bind_routine(def, obs, &self.settings) {
-                self.routines.push(Routine { actions, mean_rate: def.prior_rate, runs: 1 });
+                self.routines.insert(self.untried, Routine { actions, mean_rate: def.prior_rate, runs: 1 });
+                if let Some(last) = &mut self.last
+                    && *last >= self.untried
+                {
+                    *last += 1;
+                }
+                self.untried += 1;
+                self.untried_since = obs.now;
             }
         }
     }
@@ -376,13 +416,44 @@ impl ReadableBrain {
         r.runs += 1;
     }
 
-    /// Forgets the worst routines beyond the limit, never the one just used.
+    /// A routine it was given has now been carried out: from here on it stands on what it earns.
+    fn now_tried(&mut self, index: usize) -> usize {
+        if index >= self.untried {
+            return index;
+        }
+        let routine = self.routines.remove(index);
+        self.routines.push(routine);
+        self.untried -= 1;
+        if let Some(last) = &mut self.last
+            && *last > index
+        {
+            *last -= 1;
+        }
+        self.routines.len() - 1
+    }
+
+    /// Forgets what it was given and never carried out, once that has lain unused long enough.
+    fn fade_untried(&mut self, now: Minutes) {
+        let limit = self.settings.untried_routine_days * crate::units::DAY as f64;
+        if self.untried == 0 || (now.0.saturating_sub(self.untried_since.0) as f64) <= limit {
+            return;
+        }
+        let gone = self.untried.min(self.routines.len());
+        self.routines.drain(..gone);
+        self.untried = 0;
+        self.last = self.last.and_then(|i| i.checked_sub(gone));
+    }
+
+    /// Forgets the worst routines beyond the limit, never the one just used. What it has never
+    /// tried is not ranked here; the limit is on what it has carried out.
     fn forget_beyond_limit(&mut self) {
-        while self.routines.len() > self.settings.max_routines.max(1) {
+        let taught = self.untried.min(self.routines.len());
+        while self.routines.len() - taught > self.settings.max_routines.max(1) {
             let worst = self
                 .routines
                 .iter()
                 .enumerate()
+                .skip(taught)
                 .filter(|(i, _)| Some(*i) != self.last)
                 .min_by(|(_, a), (_, b)| a.mean_rate.total_cmp(&b.mean_rate))
                 .map(|(i, _)| i);
@@ -401,6 +472,7 @@ impl Brain for ReadableBrain {
     fn decide(&mut self, obs: &Observation, candidates: &[Action], rng: &mut SimRng) -> Choice {
         // A routine naming an object out of sight is moved to the nearest one of its kind in view.
         self.learn_objects(obs);
+        self.fade_untried(obs.now);
         for r in &mut self.routines {
             r.actions = rebind(&r.actions, obs, &self.object_kinds);
         }
@@ -536,7 +608,7 @@ pub fn expected_rate(actions: &[Action], obs: &Observation, candidates: &[Action
     let mut states = vec![obs.clone(), forecast(obs, first, cat, s)];
     for step in rest {
         let state = states.last().expect("never empty");
-        if !options(state, cat, s).contains(step) {
+        if !offered(state, step, cat, s) {
             return None;
         }
         let next = forecast(state, step, cat, s);

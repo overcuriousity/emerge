@@ -9,15 +9,24 @@ use crate::units::{GoodId, NeedId, Qty};
 
 /// The best known way to turn one unit of a good into something that meets a need.
 #[derive(Clone, Debug)]
-struct Route {
+pub struct Route {
     /// The good with need effects it ends as.
     to: GoodId,
     /// Units of `to` per unit, all steps and discounts included.
     factor: f64,
+    /// Units of `to` per unit, without any discount.
+    ratio: f64,
+    /// How many steps from use the good is by this route: one per recipe, [`PROCESS_STEPS`] per
+    /// machine process, one more per partner not in hand.
+    steps: u32,
     /// For the first step: partners in hand, as units of the partner needed per unit of this good.
     partners: Vec<(GoodId, f64)>,
     score: f64,
 }
+
+/// A conversion by a machine's process is three steps where a recipe made by hand is one: the
+/// goods are put in, the machine runs, the product is collected. A count of actions, not a tuning value.
+const PROCESS_STEPS: u32 = 3;
 
 /// What the agent believes about exchange. Nothing updates it yet; exchange arrives in stage 3.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,14 +119,62 @@ pub fn standing_units(needs: &[f64], units: &[f64], stress: f64, cat: &Catalogue
 ///
 /// A good that meets a need itself counts as itself. A good taken together with others in one
 /// step counts only as far as the scarcest partner in hand allows; a partner not in hand at all
-/// costs one more discount.
+/// costs one more discount. A machine's process counts as three steps (put in, run, collect).
 pub fn potential(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<f64> {
+    let (mut units, tiers) = potential_tiers(holdings, obs, cat, s);
+    for (steps, converted) in tiers {
+        let discount = s.chain_discount.powi(steps as i32);
+        for (u, c) in units.iter_mut().zip(converted) {
+            *u += c * discount;
+        }
+    }
+    units
+}
+
+/// As [`potential`], kept apart by how far from use the goods are: what is in hand and meets a need
+/// as it is; then, per number of steps away (fewest first), what the other goods in hand could
+/// become, in undiscounted units.
+pub fn potential_tiers(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) -> (Vec<f64>, Vec<(u32, Vec<f64>)>) {
+    potential_tiers_with(holdings, obs, cat, s, None)
+}
+
+/// Routes already worked out during one search, by the need levels and the goods in hand they
+/// were worked out for. Speed only. A memo is good for one agent's forecasts from one observation,
+/// during which the recipes it knows and the objects it sees stay the same.
+#[derive(Default)]
+pub struct RouteMemo {
+    known: std::collections::BTreeMap<RouteKey, Routes>,
+}
+
+/// Which goods are in hand (one bit per good) and the need levels, bit for bit.
+type RouteKey = (u64, Vec<u64>);
+/// The best route per good, shared between the memo and its users.
+type Routes = std::rc::Rc<Vec<Option<Route>>>;
+
+/// As [`potential_tiers`], looking routes up in `memo` first.
+pub fn potential_tiers_with(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> (Vec<f64>, Vec<(u32, Vec<f64>)>) {
     let mut units: Vec<f64> = holdings.iter().map(|q| q.as_f64()).collect();
+    let mut tiers: Vec<(u32, Vec<f64>)> = Vec::new();
     let inert = |g: usize| cat.goods[g].effects.is_empty();
     if !holdings.iter().enumerate().any(|(g, q)| *q > Qty::ZERO && inert(g)) {
-        return units;
+        return (units, tiers);
     }
-    let routes = routes(holdings, obs, cat, s);
+    // Routes depend on holdings only through which goods are in hand at all.
+    let routes = match memo {
+        Some(memo) if holdings.len() <= 64 => {
+            let in_hand = holdings.iter().enumerate().fold(0u64, |mask, (g, q)| if *q > Qty::ZERO { mask | 1 << g } else { mask });
+            let key = (in_hand, obs.needs.iter().map(|f| f.to_bits()).collect::<Vec<u64>>());
+            match memo.known.get(&key) {
+                Some(found) => std::rc::Rc::clone(found),
+                None => {
+                    let found = std::rc::Rc::new(routes(holdings, obs, cat, s));
+                    memo.known.insert(key, std::rc::Rc::clone(&found));
+                    found
+                }
+            }
+        }
+        _ => std::rc::Rc::new(routes(holdings, obs, cat, s)),
+    };
     for (g, held) in holdings.iter().enumerate() {
         if *held == Qty::ZERO || !inert(g) {
             continue;
@@ -128,68 +185,129 @@ pub fn potential(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Setti
         for (p, per_unit) in &r.partners {
             usable = usable.min(holdings[p.index()].as_f64() / per_unit);
         }
-        units[r.to.index()] += usable * r.factor;
+        let at = match tiers.binary_search_by_key(&r.steps, |(steps, _)| *steps) {
+            Ok(at) => at,
+            Err(at) => {
+                tiers.insert(at, (r.steps, vec![0.0; units.len()]));
+                at
+            }
+        };
+        tiers[at].1[r.to.index()] += usable * r.ratio;
     }
-    units
+    (units, tiers)
 }
 
-/// Inputs and outputs of a recipe or a process.
-type Conversion<'a> = (&'a [(GoodId, Qty)], &'a [(GoodId, Qty)]);
+/// The needs as they would be if these units were used now on top of `from`, with the pressure
+/// that using everything so far builds.
+fn if_used(needs: &[f64], from: &[f64], units: &[f64], cat: &Catalogue) -> Vec<f64> {
+    let mut after = from.to_vec();
+    for (good, held) in cat.goods.iter().zip(units) {
+        for (need, fill) in &good.effects {
+            let f = &mut after[need.index()];
+            *f = (*f + fill * held).min(1.0);
+        }
+    }
+    for (p, def) in cat.needs.iter().enumerate() {
+        if def.kind == crate::data::NeedKind::Pressure {
+            let fed: f64 = def.fed_by.iter().map(|n| (after[n.index()] - needs[n.index()]).max(0.0)).sum();
+            after[p] = (needs[p] - fed * def.pressure_per_fill).clamp(0.0, 1.0);
+        }
+    }
+    after
+}
+
+/// How well off the agent judges itself, as [`standing_units`], with what the goods in hand could
+/// become counted tier by tier: each tier only for what the nearer ones leave unmet, and at
+/// `chain_discount` per step of that. Counted all together, a load of raw goods "fills" a need on
+/// paper, and fetching the real thing, or something nearer to it, looks worthless.
+pub fn standing_tiers(needs: &[f64], direct: &[f64], tiers: &[(u32, Vec<f64>)], stress: f64, cat: &Catalogue, s: &Settings) -> f64 {
+    if tiers.is_empty() {
+        return standing_units(needs, direct, stress, cat, s);
+    }
+    let now = dissatisfaction_under(needs, stress, cat, s);
+    let mut state = if_used(needs, needs, direct, cat);
+    let mut left = dissatisfaction_under(&state, stress, cat, s);
+    let mut gain = now - left;
+    for (steps, units) in tiers {
+        state = if_used(needs, &state, units, cat);
+        let after = dissatisfaction_under(&state, stress, cat, s);
+        gain += s.chain_discount.powi(*steps as i32) * (left - after);
+        left = after;
+    }
+    -now + s.held_value_share * gain
+}
+
+/// Inputs and outputs of a recipe or a process, and how many steps the conversion is.
+type Conversion<'a> = (&'a [(GoodId, Qty)], &'a [(GoodId, Qty)], u32);
 
 /// Per good, the best route to a consumable, working backwards from the consumables for at most
-/// `chain_max_steps` steps. Routes are compared by how much dissatisfaction they would remove now.
+/// `chain_max_steps` conversions. Routes are compared by how much dissatisfaction they would remove now.
 fn routes(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Option<Route>> {
     let n = cat.goods.len();
     // Every conversion the agent knows of: recipes it knows, processes of machines it sees.
     let mut conversions: Vec<Conversion> = Vec::new();
     for r in &obs.known_recipes {
         if let Some(def) = cat.recipes.get(r.index()) {
-            conversions.push((&def.inputs, &def.outputs));
+            conversions.push((&def.inputs, &def.outputs, 1));
         }
     }
-    let mut kinds: Vec<usize> = obs.objects.iter().map(|v| v.kind.index()).collect();
-    kinds.sort();
-    kinds.dedup();
-    for k in kinds {
+    let mut in_view = vec![false; cat.objects.len()];
+    for v in &obs.objects {
+        in_view[v.kind.index()] = true;
+    }
+    for (k, _) in in_view.iter().enumerate().filter(|(_, seen)| **seen) {
         for p in &cat.objects[k].processes {
-            conversions.push((&p.inputs, &p.outputs));
+            conversions.push((&p.inputs, &p.outputs, PROCESS_STEPS));
         }
     }
     // A route always ends at a good that meets a need, so only those are worth valuing.
-    let worth: Vec<f64> = (0..n).map(|g| if cat.goods[g].effects.is_empty() { 0.0 } else { use_value(GoodId(g as u16), &obs.needs, cat, s) }).collect();
+    let worth = use_values(&obs.needs, cat, s);
     let mut best: Vec<Option<Route>> = (0..n)
-        .map(|g| (!cat.goods[g].effects.is_empty()).then(|| Route { to: GoodId(g as u16), factor: 1.0, partners: Vec::new(), score: worth[g] }))
+        .map(|g| (!cat.goods[g].effects.is_empty()).then(|| Route { to: GoodId(g as u16), factor: 1.0, ratio: 1.0, steps: 0, partners: Vec::new(), score: worth[g] }))
         .collect();
+    // What this round improves, per good; none where the route so far stands.
+    let mut found: Vec<Option<Route>> = vec![None; n];
     for _ in 0..s.chain_max_steps {
-        let mut next = best.clone();
-        for (inputs, outputs) in &conversions {
+        let mut changed = false;
+        for (inputs, outputs, conversion_steps) in &conversions {
             for (o, out_qty) in outputs.iter() {
                 let Some(via) = &best[o.index()] else { continue };
                 for (i, in_qty) in inputs.iter() {
                     if !cat.goods[i.index()].effects.is_empty() || in_qty.0 == 0 {
                         continue;
                     }
-                    let mut factor = out_qty.as_f64() / in_qty.as_f64() * via.factor * s.chain_discount;
+                    let ratio = out_qty.as_f64() / in_qty.as_f64() * via.ratio;
+                    let mut steps = via.steps + conversion_steps;
                     let mut partners = Vec::new();
                     for (p, p_qty) in inputs.iter().filter(|(p, _)| p != i) {
                         if holdings[p.index()] > Qty::ZERO {
                             partners.push((*p, p_qty.as_f64() / in_qty.as_f64()));
                         } else {
-                            factor *= s.chain_discount;
+                            steps += 1;
                         }
                     }
+                    let factor = ratio * s.chain_discount.powi(steps as i32);
                     let score = factor * worth[via.to.index()];
-                    let better = match &next[i.index()] {
+                    let better = match found[i.index()].as_ref().or(best[i.index()].as_ref()) {
                         None => true,
                         Some(r) => score > r.score || (score == r.score && factor > r.factor),
                     };
                     if better {
-                        next[i.index()] = Some(Route { to: via.to, factor, partners, score });
+                        found[i.index()] = Some(Route { to: via.to, factor, ratio, steps, partners, score });
+                        changed = true;
                     }
                 }
             }
         }
-        best = next;
+        // A round that improves nothing leaves nothing for a later round to build on.
+        if !changed {
+            break;
+        }
+        for (slot, better) in best.iter_mut().zip(found.iter_mut()) {
+            if let Some(route) = better.take() {
+                *slot = Some(route);
+            }
+        }
     }
     best
 }
@@ -207,6 +325,40 @@ pub fn presses(need: NeedId, fill: f64, stress: f64, cat: &Catalogue, s: &Settin
     let heaviest = s.level_weights.iter().copied().fold(0.0, f64::max);
     let threshold = heaviest * (1.0 - s.urgent_fill).max(0.0).powf(s.urgency_exponent);
     need_weight(cat, s, need) * felt(need, fill, stress, cat).powf(s.urgency_exponent) > threshold
+}
+
+/// [`use_value`] of every good at once, 0 for goods that meet no need. The same numbers, with the
+/// terms of the needs a good does not touch worked out once.
+fn use_values(needs: &[f64], cat: &Catalogue, s: &Settings) -> Vec<f64> {
+    let term = |i: usize, fill: f64| {
+        let need = NeedId(i as u16);
+        need_weight(cat, s, need) * felt(need, fill, 0.0, cat).powf(s.urgency_exponent)
+    };
+    let terms: Vec<f64> = needs.iter().enumerate().map(|(i, fill)| term(i, *fill)).collect();
+    let before: f64 = terms.iter().sum();
+    let mut after_fill = needs.to_vec();
+    let mut after_terms = terms.clone();
+    cat.goods
+        .iter()
+        .map(|good| {
+            if good.effects.is_empty() {
+                return 0.0;
+            }
+            for (need, fill) in &good.effects {
+                let f = &mut after_fill[need.index()];
+                *f = (*f + fill).min(1.0);
+            }
+            for (need, _) in &good.effects {
+                after_terms[need.index()] = term(need.index(), after_fill[need.index()]);
+            }
+            let after: f64 = after_terms.iter().sum();
+            for (need, _) in &good.effects {
+                after_fill[need.index()] = needs[need.index()];
+                after_terms[need.index()] = terms[need.index()];
+            }
+            (before - after).max(0.0)
+        })
+        .collect()
 }
 
 /// The fall in dissatisfaction if one unit of the good were consumed now.

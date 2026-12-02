@@ -83,11 +83,13 @@ fn a_machine_in_view_turns_inputs_into_what_it_makes() {
     let mut o = observe(&w, AgentId(0));
     o.needs[w.catalogue.need("food").unwrap().index()] = 0.1;
     let with_water = potential(&holding(&w, &[("nutrients", 1.0), ("water", 0.25)]), &o, &w.catalogue, &w.settings);
-    // 0.25 water is enough for 0.125 nutrients: 0.125 x 4 plants per nutrient x 0.8.
-    assert!((with_water[plants.index()] - 0.125 * 4.0 * 0.8).abs() < 1e-9, "{with_water:?}");
+    // 0.25 water is enough for 0.125 nutrients: 0.125 x 4 plants per nutrient, at three steps for a
+    // machine's process (put in, run, collect; stage 3, Task 1).
+    let process = 0.8f64.powi(3);
+    assert!((with_water[plants.index()] - 0.125 * 4.0 * process).abs() < 1e-9, "{with_water:?}");
     let without = potential(&holding(&w, &[("nutrients", 1.0)]), &o, &w.catalogue, &w.settings);
     // No water in hand: the partner costs one more discount.
-    assert!((without[plants.index()] - 4.0 * 0.8 * 0.8).abs() < 1e-9, "{without:?}");
+    assert!((without[plants.index()] - 4.0 * process * 0.8).abs() < 1e-9, "{without:?}");
 }
 
 #[test]
@@ -114,7 +116,9 @@ fn a_one_step_agent_fetches_ice_when_thirsty_and_knows_how_to_melt() {
     let hits = (0..50u64)
         .filter(|k| search(&o, &c, &w.catalogue, &w.settings, &mut SimRng::seed_from_u64(*k))[0].actions == [Action::GatherFrom { object: probe, good: ice }])
         .count();
-    assert!(hits >= 40, "{hits} of 50");
+    // Ice in hand counts at chain_discount of the water it becomes (stage 3, Task 1), so with this
+    // agent's large error eating the plants it holds comes first a little more often: 37 of 50 fetch.
+    assert!(hits >= 35, "{hits} of 50");
 }
 
 const ROUTINES: &str = r#"
@@ -315,4 +319,129 @@ fn a_routine_learns_its_rate_step_by_step() {
     b.feedback_steps(&states, &[rest, rest, rest], true);
     let expected = colony_core::brain::readable::expected_rate(&[rest, rest, rest], &o, &c, cat, s).unwrap();
     assert!((b.routines[0].mean_rate - expected).abs() < 1e-9, "{} vs {expected}", b.routines[0].mean_rate);
+}
+
+// ---------------------------------------------------------------- Stage 3, Task 1: defects found by tracing deaths
+
+/// Traced on the shipped station, seed 1, agent 16, day 3.8: dying of thirst a minute from a shelf
+/// of water, it rated taking water at nothing, because the hydrogen it carried counted as the 46
+/// water the probe and a melt could make of it, which "filled" its thirst already.
+#[test]
+fn water_in_hand_is_worth_more_than_what_could_become_water() {
+    use colony_core::brain::readable::standing_of;
+    let w = with_chain(&["melt"], |_, _, _| {});
+    let mut o = thirsty(&w);
+    o.needs[w.catalogue.need("water").unwrap().index()] = 0.0;
+    o.holdings = holding(&w, &[("ice", 40.0)]);
+    let before = standing_of(&o, &w.catalogue, &w.settings);
+    o.holdings = holding(&w, &[("ice", 40.0), ("water", 4.0)]);
+    let after = standing_of(&o, &w.catalogue, &w.settings);
+    assert!(after > before + 1.0, "water in hand must count beside ice: {before} -> {after}");
+    // And the ice still counts for something while there is no water.
+    o.holdings = holding(&w, &[]);
+    assert!(before > standing_of(&o, &w.catalogue, &w.settings) + 1.0);
+}
+
+/// Traced on the shipped station, seed 1, agent 3, day 8.3: dying of thirst, it would not fetch ice
+/// (which it knew how to melt) because the waste it carried counted as water by way of the recycler.
+/// What is fewer steps from use counts beside what is more steps away.
+#[test]
+fn what_is_nearer_to_use_counts_beside_what_is_farther() {
+    use colony_core::brain::readable::standing_of;
+    let w = with_chain(&["melt"], |cat, sc, _| {
+        sc.objects.push(ObjectPlacement { kind: cat.object("mining_probe").unwrap(), pos: at(5, 2), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+    });
+    let mut o = thirsty(&w);
+    o.needs[w.catalogue.need("water").unwrap().index()] = 0.0;
+    // Hydrogen is ice by way of the probe, and so water: plenty of it, on paper.
+    o.holdings = holding(&w, &[("hydrogen", 4.0)]);
+    let far = standing_of(&o, &w.catalogue, &w.settings);
+    o.holdings = holding(&w, &[("hydrogen", 4.0), ("ice", 4.0)]);
+    let near = standing_of(&o, &w.catalogue, &w.settings);
+    assert!(near > far + 1.0, "ice in hand must count beside hydrogen: {far} -> {near}");
+    o.holdings = holding(&w, &[]);
+    assert!(far > standing_of(&o, &w.catalogue, &w.settings), "and the hydrogen counts for something");
+}
+
+/// Traced on the shipped station: after a week every founder had forgotten the routines the
+/// scenario gave it, because sixteen one-step plans it had happened to carry out all remembered a
+/// higher rate than the prior of a routine it had never yet tried. A routine never tried is not
+/// ranked on a guess; it fades when left unused for `untried_routine_days` (decided by the owner).
+#[test]
+fn a_routine_never_tried_is_not_ranked_by_its_prior_and_fades_when_unused() {
+    let sim = seeded(ROUTINES, |_, _| {});
+    let (cat, s) = (&sim.world.catalogue, &sim.world.settings);
+    let AnyBrain::Readable(b) = sim.brain(AgentId(1)) else { panic!() };
+    let mut b = (**b).clone();
+    let given: Vec<Vec<Action>> = b.routines.iter().map(|r| r.actions.clone()).collect();
+    assert_eq!((given.len(), b.untried), (2, 2));
+    let before = observe(&sim.world, AgentId(1));
+    let after = forecast(&before, &Action::Rest { minutes: 60 }, cat, s);
+    let crowd = |b: &mut ReadableBrain| {
+        for m in 0..40u32 {
+            let plan: Vec<Action> = (0..6).map(|i| Action::Rest { minutes: if m >> i & 1 == 1 { 60 } else { 480 } }).collect();
+            b.feedback(&before, &after, &plan, true);
+        }
+    };
+    crowd(&mut b);
+    for actions in &given {
+        assert!(b.routines.iter().any(|r| r.actions == *actions), "forgotten untried: {actions:?}");
+    }
+    assert_eq!(b.routines.len(), s.max_routines + 2, "what it found itself is still capped");
+
+    // Once tried, a routine stands on what it earned, and can be forgotten like any other.
+    let mut tried = b.clone();
+    tried.feedback(&before, &after, &given[0], true);
+    assert_eq!(tried.untried, 1);
+    tried.routines.iter_mut().find(|r| r.actions == given[0]).unwrap().mean_rate = -9.0;
+    crowd(&mut tried);
+    assert!(!tried.routines.iter().any(|r| r.actions == given[0]), "a tried routine that earns least is forgotten");
+
+    // Left unused long enough, what was never tried is gone.
+    let mut later = before.clone();
+    later.now = Minutes((s.untried_routine_days * DAY as f64) as u64 + 1);
+    b.decide(&later, &options(&later, cat, s), &mut SimRng::seed_from_u64(1));
+    assert_eq!(b.untried, 0);
+    for actions in &given {
+        assert!(!b.routines.iter().any(|r| r.actions == *actions), "still known: {actions:?}");
+    }
+}
+
+/// Speed work keeps results equal: the check for one action agrees with the whole list, in the
+/// fixture and in states forecast from it.
+#[test]
+fn offered_agrees_with_options_for_every_action() {
+    use colony_core::brain::model::offered;
+    let w = with_chain(&["melt"], |_, _, _| {});
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let goods: Vec<GoodId> = (0..cat.goods.len()).map(|g| GoodId(g as u16)).collect();
+    let objects: Vec<ObjectId> = w.objects.iter().map(|o| o.id).chain([ObjectId(99)]).collect();
+    let mut universe = vec![Action::Wait { minutes: s.wait_minutes }, Action::Wait { minutes: 7 }, Action::Rest { minutes: 60 }, Action::Rest { minutes: 61 }, Action::Relieve { at: None }];
+    universe.extend((0..cat.recipes.len() + 1).map(|r| Action::Craft { recipe: RecipeId(r as u16) }));
+    for g in &goods {
+        universe.extend([Action::Consume { good: *g }, Action::Put { good: *g, into: None }, Action::Take { good: *g, from: None }]);
+        for o in &objects {
+            universe.extend([Action::GatherFrom { object: *o, good: *g }, Action::Put { good: *g, into: Some(*o) }, Action::Take { good: *g, from: Some(*o) }]);
+        }
+    }
+    for o in &objects {
+        universe.extend([Action::RestAt { object: *o, minutes: 480 }, Action::RestAt { object: *o, minutes: 5 }, Action::Repair { object: *o }, Action::Relieve { at: Some(*o) }]);
+    }
+    let mut states = vec![observe(&w, AgentId(0)), thirsty(&w)];
+    for k in 0..3 {
+        let from = states[k].clone();
+        for a in options(&from, cat, s).into_iter().take(12) {
+            states.push(forecast(&from, &a, cat, s));
+        }
+    }
+    let mut holding_all = states[0].clone();
+    holding_all.holdings = vec![Qty::units(1); cat.goods.len()];
+    holding_all.needs[cat.need("relief").unwrap().index()] = 0.3;
+    states.push(holding_all);
+    for state in &states {
+        let listed = options(state, cat, s);
+        for a in &universe {
+            assert_eq!(offered(state, a, cat, s), listed.contains(a), "{a:?}");
+        }
+    }
 }

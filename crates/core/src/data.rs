@@ -84,6 +84,7 @@ pub struct Settings {
     pub foul_health_per_day: f64,
     pub chain_discount: f64,
     pub chain_max_steps: usize,
+    pub untried_routine_days: f64,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -128,6 +129,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("ambient_buffer_days", s.ambient_buffer_days),
         ("foul_health_per_day", s.foul_health_per_day),
         ("chain_discount", s.chain_discount),
+        ("untried_routine_days", s.untried_routine_days),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {
@@ -228,6 +230,9 @@ pub struct GoodDef {
     /// How badly a unit lying on the floor fouls the room.
     #[serde(default)]
     pub fouls: f64,
+    /// The share of every quantity of the good, wherever it is, that is lost per day.
+    #[serde(default)]
+    pub leak_per_day: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -382,6 +387,8 @@ struct RawGood {
     spoil_per_day: f64,
     #[serde(default)]
     fouls: f64,
+    #[serde(default)]
+    leak_per_day: f64,
 }
 
 #[derive(Deserialize)]
@@ -478,8 +485,8 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
         if goods.iter().any(|d: &GoodDef| d.key == g.key) {
             return Err(invalid(F, entry, "duplicate key"));
         }
-        if ![g.weight, g.minutes_per_unit, g.spoil_per_day, g.fouls].into_iter().all(ok_rate) {
-            return Err(invalid(F, entry, "weight, minutes_per_unit, spoil_per_day and fouls must be non-negative numbers"));
+        if ![g.weight, g.minutes_per_unit, g.spoil_per_day, g.fouls, g.leak_per_day].into_iter().all(ok_rate) {
+            return Err(invalid(F, entry, "weight, minutes_per_unit, spoil_per_day, fouls and leak_per_day must be non-negative numbers"));
         }
         let mut effects = Vec::with_capacity(g.effects.len());
         for e in &g.effects {
@@ -489,7 +496,7 @@ pub fn parse_catalogue(text: &str) -> Result<Catalogue, DataError> {
             }
             effects.push((id, e.fill));
         }
-        goods.push(GoodDef { key: g.key.clone(), weight: g.weight, minutes_per_unit: g.minutes_per_unit, effects, spoils_into: None, spoil_per_day: g.spoil_per_day, fouls: g.fouls });
+        goods.push(GoodDef { key: g.key.clone(), weight: g.weight, minutes_per_unit: g.minutes_per_unit, effects, spoils_into: None, spoil_per_day: g.spoil_per_day, fouls: g.fouls, leak_per_day: g.leak_per_day });
     }
     let good_keys: Vec<String> = goods.iter().map(|g| g.key.clone()).collect();
     let good_id = |key: &str| good_keys.iter().position(|k| k == key).map(|i| GoodId(i as u16));

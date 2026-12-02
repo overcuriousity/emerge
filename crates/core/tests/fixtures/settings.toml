@@ -86,3 +86,8 @@ foul_health_per_day = 0.01
 # machines seen, at this share per step, for at most this many steps.
 chain_discount = 0.8
 chain_max_steps = 4
+
+# Stage 3.
+# A routine an agent was given but has never carried out is not ranked against what it has tried;
+# left unused for this many days, it is forgotten.
+untried_routine_days = 90.0
