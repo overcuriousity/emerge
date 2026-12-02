@@ -549,3 +549,27 @@ fn other_people_s_things_do_not_hide_the_common_ones() {
     let obs = observe(w, A2);
     assert_eq!(obs.objects.iter().filter(|v| v.kind == kind).count(), 2);
 }
+
+/// Traced in stage 3: 200 units of water stood on the two common shelves beyond the two nearest,
+/// which were empty, while people died of thirst. If none of the nearest things of a kind that
+/// are one's own or nobody's holds anything, the nearest that does is known too.
+#[test]
+fn the_nearest_store_with_something_in_it_is_known() {
+    let build = |far_stock: f64| {
+        build_social_with(1, BrainKind::Random, |cat, sc, s| {
+            let shelf = cat.object("shelf").unwrap();
+            s.objects_per_type_seen = 1;
+            // Two common shelves in the bottom room: an empty one near the door, a further one.
+            sc.objects.push(ObjectPlacement { kind: shelf, pos: at(4, 5), owner: None, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+            let stored = if far_stock > 0.0 { amounts(cat, &[("water", far_stock)]) } else { vec![] };
+            sc.objects.push(ObjectPlacement { kind: shelf, pos: at(7, 5), owner: None, on: true, inputs: vec![], outputs: vec![], stored });
+        })
+        .world
+    };
+    let common_seen = |w: &World| -> Vec<Pos> {
+        let kind = w.catalogue.object("shelf").unwrap();
+        w.visible_objects(A2).into_iter().map(|o| &w.objects[o.index()]).filter(|o| o.kind == kind && o.owner.is_none()).map(|o| o.pos).collect()
+    };
+    assert_eq!(common_seen(&build(50.0)), [at(4, 5), at(7, 5)], "the near one is empty: the stocked one beyond it is known");
+    assert_eq!(common_seen(&build(0.0)), [at(4, 5)], "with nothing anywhere, only the nearest");
+}

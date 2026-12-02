@@ -262,3 +262,49 @@ fn more_in_hand_is_never_worse() {
         }
     }
 }
+
+/// Traced on day 28 of the station: an agent that looks one step ahead, dry, knew the way to
+/// water (fetch ice, melt, drink) and expected well of it, and never took it: what it knew was
+/// ranked by what it had earned before, which for a routine never tried is the scenario's small
+/// guess, and any single step rated above that guess won. What an agent knows how to do counts
+/// for what it expects of it now.
+#[test]
+fn a_known_way_is_taken_for_what_it_is_expected_to_bring_now() {
+    let sim = build_shipped_station(1, BrainKind::Readable);
+    let w = &sim.world;
+    let (cat, s) = (&w.catalogue, &w.settings);
+    let (water, ice) = (good(cat, "water"), good(cat, "ice"));
+    let probe = object_of(w, "mining_probe");
+    let melt = cat.recipe("melt").unwrap();
+    let way = vec![Action::GatherFrom { object: probe, good: ice }, Action::Craft { recipe: melt }, Action::Consume { good: water }];
+    let mut taken = 0;
+    for agent in 12..20u32 {
+        let AnyBrain::Readable(b) = sim.brain(AgentId(agent)) else { panic!() };
+        let mut b = (**b).clone();
+        assert!(b.routines.iter().any(|r| r.actions == way), "every founder is given the way to water");
+        let mut obs = observe(w, AgentId(agent));
+        obs.traits.iq = 72.0;
+        obs.holdings.fill(Qty::ZERO);
+        obs.own.fill(Qty::ZERO);
+        obs.carry_free = s.carry_capacity;
+        obs.needs[cat.need("water").unwrap().index()] = 0.02;
+        // No water anywhere it knows of; the probe is back with ice.
+        for view in obs.objects.iter_mut() {
+            let view = std::sync::Arc::make_mut(view);
+            view.stored[water.index()] = Qty::ZERO;
+            view.outputs[water.index()] = Qty::ZERO;
+            if view.id == probe {
+                view.outputs[ice.index()] = Qty::units(40);
+            }
+        }
+        let c = options(&obs, cat, s);
+        let choice = b.decide(&obs, &c, &mut <SimRng as rand::SeedableRng>::seed_from_u64(agent as u64));
+        // The whole way, or its first step taken for its own sake by the search.
+        if matches!(&choice, Choice::Plan(plan) if plan.first() == way.first()) {
+            taken += 1;
+        } else {
+            println!("agent {agent} chose {choice:?}");
+        }
+    }
+    assert!(taken >= 6, "{taken} of 8 dry agents who look one step ahead set out on the way to water they were given");
+}

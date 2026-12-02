@@ -731,9 +731,19 @@ impl ReadableBrain {
             // is taken from its gain.
             let harm = |state: &Observation, step: &Action| crate::brain::social::harm_cost(this, state, step);
             let found = search_with(obs, candidates, &this.catalogue, &s, rng, beliefs, &harm).swap_remove(0);
-            let known = this.routines.iter().filter(|r| can_do(r)).max_by(|a, b| a.mean_rate.total_cmp(&b.mean_rate));
+            // What it knows how to do counts for what it earned before or for what is expected
+            // of it now, whichever is more; one never tried has earned nothing yet and counts
+            // for what is expected of it. (Ranked only by what a routine earned before, one never
+            // tried stood at the scenario's guess and lost to any single step; and one that paid
+            // little when the agent was well off counted as little when it was dying.)
+            let untried = this.untried;
+            let worth = |i: usize, r: &Routine| -> Option<f64> {
+                let now = expected_rate_with(&r.actions, obs, candidates, beliefs, &this.catalogue, &s).filter(|rate| *rate > s.worth_doing_rate)?;
+                Some(if i < untried { now } else { now.max(r.mean_rate) })
+            };
+            let known = this.routines.iter().enumerate().filter_map(|(i, r)| worth(i, r).map(|rate| (rate, r))).max_by(|a, b| a.0.total_cmp(&b.0));
             match known {
-                Some(routine) if routine.mean_rate > found.rate => ((routine.mean_rate, routine.actions.clone()), 1),
+                Some((rate, routine)) if rate > found.rate => ((rate, routine.actions.clone()), 1),
                 _ => {
                     let rate = found.rate;
                     ((rate, without_idle_steps_with(found.actions, obs, candidates, beliefs, &this.catalogue, &s)), 2)

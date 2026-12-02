@@ -224,7 +224,9 @@ fn a_routine_is_rebound_when_its_object_is_gone() {
     let other = w.objects.iter().find(|x| x.kind == w.objects[old.index()].kind && x.id != old).unwrap().id;
     let rebound = rebind(&brain.routines[0].actions, &o, &brain.object_kinds);
     assert_eq!(rebound, vec![Action::GatherFrom { object: other, good: water }, Action::Consume { good: water }]);
-    // And deciding uses it.
+    // And deciding uses it: as a routine it has carried out and done well by (one never tried
+    // counts only for what is expected of it now).
+    brain.untried = 0;
     brain.routines[0].mean_rate = 99.0;
     brain.aspiration = 100.0;
     let mut o2 = o.clone();

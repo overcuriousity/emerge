@@ -218,7 +218,9 @@ fn the_harness_has_no_infrastructure_events() {
     // Both were recorded again in stage 3 (Task 12) when a finished consume began to say how much
     // was used up: the same events in the same number, with that one outcome written differently
     // (before: readable 0x095b_818f_62e0_7f62, random 0xda74_7c6f_87cc_4bd4).
-    for (brain, hash, events) in [(BrainKind::Readable, 0xb5b6_9096_fce1_4011_u64, 96_948), (BrainKind::Random, 0xee9e_d210_71d9_1527, 3_952)] {
+    // The readable value was recorded once more in stage 3 when a known routine began to count for
+    // what is expected of it now as well as for what it earned before (before: 0xb5b6_9096_fce1_4011, 96,948 events).
+    for (brain, hash, events) in [(BrainKind::Readable, 0xc3f0_641b_b7be_a2d2_u64, 96_910), (BrainKind::Random, 0xee9e_d210_71d9_1527, 3_952)] {
         let mut s = build(1, brain);
         let mut v = VecSink::default();
         s.run_until(Minutes(30 * DAY), &mut v);
