@@ -153,7 +153,7 @@ Splitting costs more power than recombining returns, so hydrogen stores energy a
 
 **The paste dispenser (decided; a stopgap until a better answer is found).** One machine that gives out extremely low quality food for free. It is fuelled by waste or any other organic material, and it is how founders and newcomers without property eat. It serves one agent at a time, so queues of the poor form in front of it. It belongs to nobody, wears like any machine, and gives nothing when nobody has fed or maintained it (Claude's call).
 
-**Furniture satisfies needs (decided).** A bed gives good rest, a toilet takes waste, a seat gives comfort, a shelf stores goods. Furniture is bought or made (section 5a); who may place what in whose room is not a rule but a matter between the people concerned. Locks are on the roadmap.
+**Furniture satisfies needs (decided).** A bed gives good rest, a toilet takes waste, a seat gives comfort, a shelf stores goods. Furniture is bought or made (section 5a); who may place what in whose room is not a rule but a matter between the people concerned. Locks come in stage 4 (section 5a).
 
 **Stats (decided).**
 
@@ -186,7 +186,7 @@ Each line is a property of the world for everything of its kind, not for toilets
 - **Use leaves dirt, and dirt puts people off.** A thing that is used gathers waste or dirt that someone has to carry away, and its state is seen by those choosing whether to use it. Today a toilet fills and must be emptied; nothing else gets dirty.
 - **The alternatives differ in what they are worth.** Meeting a need at a good, clean thing must be enough better than meeting it badly (on the floor, at a worn or dirty thing) that paying for the better can make sense. Today the floor costs little (dirt is only unpleasant), so there is little to pay for.
 - **Use can be paid for.** An owner and a user can agree access for payment, per use or per period (section 8). This exists.
-- **An owner can refuse those who do not pay.** How is the open point of this section. Today ownership is recorded and not enforced: anyone can use anything, and an unpermitted use costs the user only its scruples, its fear of what follows and the trust of those who notice. Whether that alone makes people pay is what the test of paying for air asks, and it has no answer yet. If it does not, the owner needs a physical means that is itself a made thing (a lock, section 13), never a rule that blocks.
+- **An owner can refuse those who do not pay, by a thing and not by a rule.** Ownership stays recorded and not enforced: nothing in the world blocks a use because of whose the thing is. What an owner can do is fit a lock: a made good, set on an object or on a room's door, that lets through only those its owner has opened it to. Opening it to someone is what a permit in an agreement then physically does. A lock wears, can be broken with time and noise, and can be made by anyone who knows how (Claude's call, Dec 2: the owner left the placing of locks open; they belong in stage 4, with making and placing things, because the measuring scenario cannot be shown to pay without a way to refuse). Until then anyone can use anything, and an unpermitted use costs the user only its scruples, its fear of what follows and the trust of those who notice.
 - **Skill and wealth decide who can.** Making something well takes practised skill, which pays in what is made and fades when unused (section 18); buying takes goods others accept. Neither is granted by the scenario beyond the start.
 - **The brain can find it.** Nothing above is offered as a ready plan. Setting up for others' use, charging, keeping up and cleaning have to come out of the same search, trial and learning as everything else, with the readable brain or the neural one.
 
@@ -194,7 +194,7 @@ Each line is a property of the world for everything of its kind, not for toilets
 
 A scenario describes a starting point and nothing else. It sets only:
 
-1. **starting resources**: what goods each agent holds and what lies in the station;
+1. **starting resources**: what goods each agent holds, what lies in the station, and the claims agents hold on one another (agreements in force at the start);
 2. **the station at the start**: its map, the rooms, the objects standing in it, and whose each is;
 3. **the resource deposits available**: what can be brought in from outside, and from where;
 4. **what the agents know beforehand**: recipes, routines and facts given to some or all.
@@ -205,7 +205,7 @@ Where the build breaks this today, to be put right in stage 4:
 
 - a scenario names the catalogue it is written for, and there are two catalogues (the stage 1 harness's and the station's);
 - the rule by which newcomers arrive (the limit, how often, how much food must be spare) is written in the scenario; it is a rule of the world and belongs in the settings. What a newcomer brings and knows is the scenario's;
-- a scenario can start with agreements in force (the contributions for air and power). An agreement is neither a resource nor part of the station nor knowledge. Either it counts as a starting claim (a resource: section 8 treats a claim as property), or the founders start without them and have to make them. To be decided with the owner before stage 4;
+- a scenario can start with agreements in force (the contributions for air and power). Decided (Dec 2): it may. An agreement in force at the start is a starting claim, and a claim is property (section 8), so it counts among the starting resources.
 - the number of founders and how full their needs are at the start are set by the scenario. These are taken as part of "who is there at the start" and stay.
 
 ## 6. Agents
@@ -419,8 +419,8 @@ Rust is decided. The rest of this section is Claude's call.
   1. Brain socket, valuation and the readable brain, with needs and the catalogue, in a small setup without space.
   2. The station as rooms on the grid, survival, the shared systems, and the isolated test of paying for air.
   3. Exchange and simple agreements, with sweeps and reports. **Go or no-go here on money and roles.**
-  4. What the measuring scenario asks of the world (section 5a): recipes that make objects, and placing them; objects, rooms and claims changing owner; wear and repair for all furniture; dirt from use; the worth of the alternatives set so that better can be worth paying for; scenarios cut back to what section 5b allows. Done when a hand-written test, with no brain, shows that an owner who builds, charges, repairs and cleans can end better off than one who does not, and that a user can be better off paying than not; and when one run is read for whether any agent came near it.
-  5. Refrain and conditional terms, claim tokens changing hands, lying; the owner's means of refusing those who do not pay, if stage 3 and 4 show that scruples and reputation do not suffice.
+  4. What the measuring scenario asks of the world (section 5a): recipes that make objects, and placing them; objects, rooms and claims changing owner; locks; wear and repair for all furniture; dirt from use; the worth of the alternatives set so that better can be worth paying for; scenarios cut back to what section 5b allows. Done when a hand-written test, with no brain, shows that an owner who builds, charges, repairs and cleans can end better off than one who does not, and that a user can be better off paying than not; and when one run is read for whether any agent came near it.
+  5. Refrain and conditional terms, claim tokens changing hands, lying.
   6. Extending the station itself (sections, rooms), full item stats, energy cells.
   Then the neural brain (section 13), measured against the same scenario.
 
