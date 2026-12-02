@@ -54,6 +54,9 @@ pub struct Felt {
     /// The fill of each ambient need (the air), in need order.
     pub ambient: Vec<f64>,
     pub grid_up: bool,
+    /// Whether health was being lost for no reason the agent could see at that look.
+    #[serde(default)]
+    pub ailing: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -61,7 +64,8 @@ pub struct Suspicion {
     /// Sorted by kind.
     pub of: Vec<(ActKind, Tally)>,
     /// The acts met with in the time looked back, oldest first: when, what kind, by whom, and
-    /// how much the knowledge counts (hearsay less).
+    /// how much the knowledge counts (hearsay less). One that has been held against its kind
+    /// once is taken off the list: a meeting is blamed for one hurt at most.
     pub recent: Vec<(Minutes, ActKind, AgentId, f64)>,
     pub felt: Option<Felt>,
     /// When it was last hurt: one hurt is not counted again within the hour.
@@ -102,18 +106,23 @@ impl Suspicion {
         // An act already followed by a hurt that came before it was known is not counted again.
     }
 
-    /// Looks at what the agent feels now. If it is worse off than at the last look in a way that
-    /// counts as hurt (health lost, the air thinner, the grid gone down), every kind of act met
-    /// with in the time looked back is counted once as followed by hurt. Returns whether it was.
+    /// Looks at what the agent feels now. A hurt is a turn for the worse that the agent cannot
+    /// put down to itself or to the plain course of things: the grid goes down; the air, which
+    /// was there, is gone; or it begins to lose health while none of its own needs is empty and
+    /// there is air (an injury, a fouled room). Going thirsty, and the air thinning as it is
+    /// breathed, are not hurts: the agent knows why. On a hurt, every kind of act met with in the
+    /// time looked back, and not yet held against its kind, is counted once as followed by hurt.
+    /// Returns whether it was hurt.
     pub fn feel(&mut self, obs: &Observation, cat: &Catalogue, s: &Settings) -> bool {
         if s.suspicion_days <= 0.0 {
             return false;
         }
         let ambient: Vec<f64> = cat.needs.iter().zip(&obs.needs).filter(|(def, _)| def.kind == NeedKind::Ambient).map(|(_, fill)| *fill).collect();
-        let now = Felt { health: obs.health, ambient, grid_up: obs.grid_up };
-        let hurt = self.felt.as_ref().is_some_and(|was| {
-            now.health < was.health - 1e-9 || (was.grid_up && !now.grid_up) || now.ambient.iter().zip(&was.ambient).any(|(is, was)| *is < *was - 1e-9)
-        });
+        // Whether its own state explains a loss of health: a need of its own that harms when empty is empty.
+        let explained = cat.needs.iter().zip(&obs.needs).any(|(def, fill)| def.health_loss_per_day_when_empty > 0.0 && *fill <= 0.0);
+        let ailing = self.felt.as_ref().is_some_and(|was| obs.health < was.health - 1e-9) && !explained;
+        let now = Felt { health: obs.health, ambient, grid_up: obs.grid_up, ailing };
+        let hurt = self.felt.as_ref().is_some_and(|was| (was.grid_up && !now.grid_up) || (now.ailing && !was.ailing) || now.ambient.iter().zip(&was.ambient).any(|(is, was)| *is <= 0.0 && *was > 0.0));
         self.felt = Some(now);
         let since = Minutes(obs.now.0.saturating_sub((s.suspicion_days * DAY as f64) as u64));
         self.recent.retain(|(at, ..)| *at >= since);
@@ -122,10 +131,10 @@ impl Suspicion {
         }
         self.hurt_at = Some(obs.now);
         let mut kinds: Vec<(ActKind, f64)> = Vec::new();
-        for (_, kind, _, weight) in &self.recent {
-            match kinds.iter_mut().find(|(k, _)| k == kind) {
-                Some((_, most)) => *most = most.max(*weight),
-                None => kinds.push((*kind, *weight)),
+        for (_, kind, _, weight) in self.recent.drain(..) {
+            match kinds.iter_mut().find(|(k, _)| *k == kind) {
+                Some((_, most)) => *most = most.max(weight),
+                None => kinds.push((kind, weight)),
             }
         }
         for (kind, weight) in kinds {

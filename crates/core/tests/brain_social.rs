@@ -974,6 +974,51 @@ fn an_act_that_hurt_followed_becomes_suspect() {
     assert!(b.suspicion.recent.is_empty());
 }
 
+/// Traced on the station the day this was built: within three weeks every agent held nearly
+/// every kind of act wholly suspect, melting ice and resting among them, and people died of
+/// thirst beside ice. The air thinning as it is breathed counted as a hurt every hour, going
+/// thirsty counted as one, and one meeting with an act was blamed for hurt after hurt.
+#[test]
+fn what_an_agent_can_explain_is_not_held_against_what_it_did() {
+    use colony_core::brain::suspicion::ActKind;
+    let (w, mut b) = suspecting(|_| {});
+    let s = w.settings.clone();
+    let water = good(&w.catalogue, "water");
+    let drink = Action::Consume { good: water };
+    let air = w.catalogue.need("air").unwrap().index();
+    let mut rng = SimRng::seed_from_u64(1);
+    // Three days: it drinks once a day, the air thins a little every hour, and from the second
+    // day it is dry and losing health.
+    let mut facts = Vec::new();
+    for hour in 0..72u64 {
+        if hour % 24 == 0 {
+            facts.push(saw(hour as u32, hour * 60 + 5, 1, drink));
+        }
+        let mut o = at_with(&w, hour * 60 + 30, facts.clone());
+        o.needs[air] = 1.0 - hour as f64 / 100.0;
+        if hour >= 24 {
+            o.needs[0] = 0.0;
+            o.health = 1.0 - (hour - 24) as f64 / 100.0;
+        }
+        b.decide(&o, &options(&o, &w.catalogue, &s), &mut rng);
+    }
+    let kind = ActKind::of(&drink, &b.object_kinds);
+    assert_eq!(b.suspicion.get(kind, &s), 0.0, "{:?}", b.suspicion.of);
+    assert!(b.suspicion.of.iter().all(|(k, _)| b.suspicion.get(*k, &s) == 0.0));
+
+    // The air being gone is a hurt; and a meeting is held against its kind once, not hurt after hurt.
+    let mut gone = at_with(&w, 73 * 60, facts.clone());
+    gone.needs[air] = 0.0;
+    b.decide(&gone, &options(&gone, &w.catalogue, &s), &mut rng);
+    let once = b.suspicion.get(kind, &s);
+    assert!(once > 0.0 && once < 0.5, "drinking was met three times, the last before the air went: {once}");
+    let mut dark = at_with(&w, 76 * 60, facts.clone());
+    dark.needs[air] = 0.0;
+    dark.grid_up = false;
+    b.decide(&dark, &options(&dark, &w.catalogue, &s), &mut rng);
+    assert_eq!(b.suspicion.get(kind, &s), once, "the same meetings are not blamed again");
+}
+
 #[test]
 fn an_act_met_often_without_hurt_is_cleared_and_one_s_own_acts_count() {
     use colony_core::brain::suspicion::ActKind;
