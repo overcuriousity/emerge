@@ -1,7 +1,7 @@
 //! The brain in the station: what goods can become, and routines seeded by the scenario.
 mod common;
 use colony_core::brain::readable::{ReadableBrain, Routine, rebind, search};
-use colony_core::brain::valuation::potential;
+use colony_core::brain::valuation::{Beliefs, potential};
 use colony_core::*;
 use common::*;
 use rand::SeedableRng;
@@ -26,6 +26,11 @@ fn with_chain(know: &[&str], edit: impl FnOnce(&mut Catalogue, &mut Scenario, &m
     .world
 }
 
+/// Beliefs as a new brain has them: nothing is believed to fetch anything.
+fn fresh(w: &World) -> Beliefs {
+    Beliefs::new(&w.catalogue, &w.settings)
+}
+
 fn holding(w: &World, list: &[(&str, f64)]) -> Vec<Qty> {
     let mut h = vec![Qty::ZERO; w.catalogue.goods.len()];
     for (k, q) in list {
@@ -44,10 +49,10 @@ fn thirsty(w: &World) -> Observation {
 fn ice_counts_as_the_water_it_can_become() {
     let w = with_chain(&["melt"], |_, _, _| {});
     let water = good(&w.catalogue, "water");
-    let p = potential(&holding(&w, &[("ice", 2.0)]), &thirsty(&w), &w.catalogue, &w.settings);
+    let p = potential(&holding(&w, &[("ice", 2.0)]), &thirsty(&w), &fresh(&w), &w.catalogue, &w.settings);
     assert!((p[water.index()] - 2.0 * 0.8).abs() < 1e-9, "{p:?}");
     let w = with_chain(&[], |_, _, _| {});
-    let p = potential(&holding(&w, &[("ice", 2.0)]), &thirsty(&w), &w.catalogue, &w.settings);
+    let p = potential(&holding(&w, &[("ice", 2.0)]), &thirsty(&w), &fresh(&w), &w.catalogue, &w.settings);
     assert_eq!(p[water.index()], 0.0);
 }
 
@@ -55,7 +60,7 @@ fn ice_counts_as_the_water_it_can_become() {
 fn goods_that_do_something_themselves_count_as_themselves() {
     let w = with_chain(&["melt", "cook"], |_, _, _| {});
     let h = holding(&w, &[("water", 2.0), ("plants", 1.5)]);
-    let p = potential(&h, &thirsty(&w), &w.catalogue, &w.settings);
+    let p = potential(&h, &thirsty(&w), &fresh(&w), &w.catalogue, &w.settings);
     assert_eq!(p, h.iter().map(|q| q.as_f64()).collect::<Vec<_>>());
 }
 
@@ -63,7 +68,7 @@ fn goods_that_do_something_themselves_count_as_themselves() {
 fn a_two_step_chain_is_discounted_twice() {
     let w = with_chain(&["melt", "crush"], |_, _, _| {});
     let water = good(&w.catalogue, "water");
-    let p = potential(&holding(&w, &[("ore", 1.0)]), &thirsty(&w), &w.catalogue, &w.settings);
+    let p = potential(&holding(&w, &[("ore", 1.0)]), &thirsty(&w), &fresh(&w), &w.catalogue, &w.settings);
     assert!((p[water.index()] - 0.64).abs() < 1e-9, "{p:?}");
 }
 
@@ -71,7 +76,7 @@ fn a_two_step_chain_is_discounted_twice() {
 fn chains_stop_at_the_step_limit() {
     let w = with_chain(&["melt", "crush"], |_, _, s| s.chain_max_steps = 1);
     let water = good(&w.catalogue, "water");
-    let p = potential(&holding(&w, &[("ore", 1.0), ("ice", 1.0)]), &thirsty(&w), &w.catalogue, &w.settings);
+    let p = potential(&holding(&w, &[("ore", 1.0), ("ice", 1.0)]), &thirsty(&w), &fresh(&w), &w.catalogue, &w.settings);
     assert!((p[water.index()] - 0.8).abs() < 1e-9, "only the ice counts: {p:?}");
 }
 
@@ -82,12 +87,12 @@ fn a_machine_in_view_turns_inputs_into_what_it_makes() {
     let plants = good(&w.catalogue, "plants");
     let mut o = observe(&w, AgentId(0));
     o.needs[w.catalogue.need("food").unwrap().index()] = 0.1;
-    let with_water = potential(&holding(&w, &[("nutrients", 1.0), ("water", 0.25)]), &o, &w.catalogue, &w.settings);
+    let with_water = potential(&holding(&w, &[("nutrients", 1.0), ("water", 0.25)]), &o, &fresh(&w), &w.catalogue, &w.settings);
     // 0.25 water is enough for 0.125 nutrients: 0.125 x 4 plants per nutrient, at three steps for a
     // machine's process (put in, run, collect; stage 3, Task 1).
     let process = 0.8f64.powi(3);
     assert!((with_water[plants.index()] - 0.125 * 4.0 * process).abs() < 1e-9, "{with_water:?}");
-    let without = potential(&holding(&w, &[("nutrients", 1.0)]), &o, &w.catalogue, &w.settings);
+    let without = potential(&holding(&w, &[("nutrients", 1.0)]), &o, &fresh(&w), &w.catalogue, &w.settings);
     // No water in hand: the partner costs one more discount.
     assert!((without[plants.index()] - 4.0 * process * 0.8).abs() < 1e-9, "{without:?}");
 }

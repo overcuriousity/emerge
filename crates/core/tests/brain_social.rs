@@ -316,3 +316,230 @@ fn what_a_step_does_for_later_is_credited_to_it() {
     assert!(rate_of_feeding(0) <= 0.0, "seen only for its own minute, giving water away is a loss: {}", rate_of_feeding(0));
     assert!(rate_of_feeding(480) > 0.0, "{}", rate_of_feeding(480));
 }
+
+// ---------------------------------------------------------------- Task 8
+
+use colony_core::brain::valuation::{Beliefs, potential};
+use std::sync::Arc;
+
+const A2: AgentId = AgentId(2);
+
+/// What agent 0 sees, with these facts as the ones it is shown.
+fn knowing(w: &World, facts: Vec<(FactSource, What)>) -> Observation {
+    let mut o = observe(w, A0);
+    o.facts = Arc::new(facts.into_iter().enumerate().map(|(k, (source, what))| Fact { id: FactId(100 + k as u32), at: Minutes(0), source, detail: true, what }).collect());
+    o
+}
+
+fn social_world() -> World {
+    build_social(1, BrainKind::Random).world
+}
+
+fn brain(w: &World) -> ReadableBrain {
+    ReadableBrain::new(&w.catalogue, &w.settings)
+}
+
+fn attack(by: AgentId, on: AgentId) -> What {
+    What::Did { actor: by, action: Action::Attack { target: on }, outcome: Outcome::Done, owner: None }
+}
+
+fn swap(a: AgentId, b: AgentId, a_gives: (GoodId, f64), b_gives: (GoodId, f64)) -> What {
+    let give = |by: AgentId, to: AgentId, (good, units): (GoodId, f64)| Term {
+        by,
+        duty: Duty::Perform(Deed { good: Some(good), qty: Qty::from_f64(units), toward: Some(to), ..Deed::of(ActionKind::Give) }),
+        schedule: Schedule::Once { within: 60 },
+    };
+    What::Agreed { agreement: AgreementId(0), a, b, terms: vec![give(a, b, a_gives), give(b, a, b_gives)] }
+}
+
+#[test]
+fn trust_follows_what_was_done_to_me() {
+    let w = social_world();
+    let mut b = brain(&w);
+    let s = &w.settings;
+    assert_eq!(b.trust.get(A1, s), 0.5, "a stranger");
+    b.absorb(&knowing(&w, vec![(FactSource::Own, What::Kept { agreement: AgreementId(0), by: A1, term: 0 })]));
+    assert!(near(b.trust.get(A1, s), 0.6));
+    b.absorb(&knowing(&w, vec![(FactSource::Own, What::Kept { agreement: AgreementId(0), by: A1, term: 0 }), (FactSource::Own, What::Broke { agreement: AgreementId(0), by: A1, term: 1 })]));
+    assert!(near(b.trust.get(A1, s), 0.3), "{}", b.trust.get(A1, s));
+    let mut o = knowing(&w, vec![(FactSource::Own, attack(A1, A0))]);
+    Arc::make_mut(&mut o.facts)[0].id = FactId(7);
+    b.absorb(&o);
+    assert_eq!(b.trust.get(A1, s), 0.0);
+    assert_eq!(b.trust.get(A2, s), 0.5, "nobody else is touched");
+    assert_eq!(colony_core::Brain::regard(&b, A1), 0.0, "what it thinks of someone is its trust in them");
+
+    // A gift outside any agreement raises it a little; a use of my thing without a permit lowers it.
+    let mut b = brain(&w);
+    let water = good(&w.catalogue, "water");
+    let gift = What::Did { actor: A1, action: Action::Give { to: A0, good: water, qty: Qty::units(1) }, outcome: Outcome::Left { good: water, qty: Qty::units(1) }, owner: None };
+    b.absorb(&knowing(&w, vec![(FactSource::Own, gift)]));
+    assert!(near(b.trust.get(A1, s), 0.55));
+    let took = What::Did { actor: A2, action: Action::Take { good: water, from: None }, outcome: Outcome::Done, owner: Some(A0) };
+    let mut o = knowing(&w, vec![(FactSource::Own, took)]);
+    Arc::make_mut(&mut o.facts)[0].id = FactId(8);
+    b.absorb(&o);
+    assert!(near(b.trust.get(A2, s), 0.2));
+}
+
+#[test]
+fn trust_follows_what_i_saw_done_to_others_less() {
+    let w = social_world();
+    let mut b = brain(&w);
+    b.absorb(&knowing(&w, vec![(FactSource::Saw, attack(A1, A2))]));
+    assert!(near(b.trust.get(A1, &w.settings), 0.5 - 0.6 * 0.3));
+    // What I was only told counts as little, even about myself.
+    let mut b = brain(&w);
+    b.absorb(&knowing(&w, vec![(FactSource::Told(A2), attack(A1, A0))]));
+    assert!(near(b.trust.get(A1, &w.settings), 0.5 - 0.6 * 0.3));
+}
+
+#[test]
+fn a_fact_is_absorbed_once() {
+    let w = social_world();
+    let mut b = brain(&w);
+    let o = knowing(&w, vec![(FactSource::Saw, attack(A1, A2))]);
+    b.absorb(&o);
+    b.absorb(&o);
+    assert!(near(b.trust.get(A1, &w.settings), 0.32));
+    assert_eq!(b.absorbed.len(), 1);
+    // The list of what was absorbed is bounded like knowledge itself.
+    for k in 0..200u32 {
+        let mut next = knowing(&w, vec![(FactSource::Saw, What::Ended { agreement: AgreementId(0) })]);
+        Arc::make_mut(&mut next.facts)[0].id = FactId(1000 + k);
+        b.absorb(&next);
+    }
+    assert_eq!(b.absorbed.len(), w.settings.max_facts);
+}
+
+#[test]
+fn a_deal_teaches_a_ratio() {
+    let w = social_world();
+    let (water, plants) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"));
+    let mut b = brain(&w);
+    b.absorb(&knowing(&w, vec![(FactSource::Own, swap(A0, A1, (water, 3.0), (plants, 1.0)))]));
+    assert!(near(b.beliefs.ratio[water.index()][plants.index()], 1.0 / 3.0));
+    assert!(near(b.beliefs.ratio[plants.index()][water.index()], 3.0));
+    let mut o = knowing(&w, vec![(FactSource::Own, swap(A1, A0, (plants, 1.0), (water, 2.0)))]);
+    Arc::make_mut(&mut o.facts)[0].id = FactId(9);
+    b.absorb(&o);
+    assert!(near(b.beliefs.ratio[water.index()][plants.index()], 1.0 / 3.0 + 0.2 * (0.5 - 1.0 / 3.0)));
+    assert!(near(b.beliefs.ratio[plants.index()][water.index()], 3.0 + 0.2 * (2.0 - 3.0)));
+}
+
+#[test]
+fn a_deal_seen_teaches_less() {
+    let w = social_world();
+    let (water, plants) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"));
+    let mut b = brain(&w);
+    b.beliefs.ratio[water.index()][plants.index()] = 1.0 / 3.0;
+    b.absorb(&knowing(&w, vec![(FactSource::Saw, swap(A1, A2, (water, 2.0), (plants, 1.0)))]));
+    assert!(near(b.beliefs.ratio[water.index()][plants.index()], 1.0 / 3.0 + 0.2 * 0.3 * (0.5 - 1.0 / 3.0)));
+    assert!(near(b.beliefs.ratio[plants.index()][water.index()], 2.0), "an unknown ratio takes the value seen");
+    // Seen at a glance, without quantities, a deal teaches no ratio.
+    let mut b = brain(&w);
+    b.absorb(&knowing(&w, vec![(FactSource::Saw, swap(A1, A2, (water, 0.0), (plants, 0.0)))]));
+    assert_eq!(b.beliefs.ratio[water.index()][plants.index()], 0.0);
+    // A deal that is not one give each way teaches none either.
+    let What::Agreed { terms, .. } = swap(A1, A0, (water, 2.0), (plants, 1.0)) else { unreachable!() };
+    let mut b = brain(&w);
+    b.absorb(&knowing(&w, vec![(FactSource::Own, What::Agreed { agreement: AgreementId(0), a: A1, b: A0, terms: vec![terms[0]] })]));
+    assert_eq!(b.beliefs.ratio[water.index()][plants.index()], 0.0);
+}
+
+#[test]
+fn being_accepted_makes_a_good_more_acceptable_and_being_declined_less() {
+    let w = social_world();
+    let (water, plants, club) = (good(&w.catalogue, "water"), good(&w.catalogue, "plants"), good(&w.catalogue, "club"));
+    let prior = w.settings.acceptability_prior;
+    let mut b = brain(&w);
+    b.absorb(&knowing(&w, vec![(FactSource::Own, swap(A0, A1, (water, 3.0), (plants, 1.0)))]));
+    for g in [water, plants] {
+        assert!(near(b.beliefs.acceptability[g.index()], prior + 0.2 * (1.0 - prior)));
+    }
+    assert_eq!(b.beliefs.acceptability[club.index()], prior);
+    // Others' deals count less.
+    let mut b = brain(&w);
+    b.absorb(&knowing(&w, vec![(FactSource::Saw, swap(A1, A2, (water, 3.0), (plants, 1.0)))]));
+    assert!(near(b.beliefs.acceptability[water.index()], prior + 0.2 * 0.3 * (1.0 - prior)));
+    // An offer of mine that is declined makes what I offered to give less acceptable.
+    let mut b = brain(&w);
+    let What::Agreed { terms, .. } = swap(A0, A1, (club, 1.0), (water, 1.0)) else { unreachable!() };
+    b.last_offer = Some((A1, terms));
+    b.absorb(&knowing(&w, vec![(FactSource::Own, What::Declined { from: A0, by: A1 })]));
+    assert!(near(b.beliefs.acceptability[club.index()], prior - 0.2 * prior));
+    assert_eq!(b.beliefs.acceptability[water.index()], prior, "what I asked for is not touched");
+    assert_eq!(b.last_offer, None);
+}
+
+#[test]
+fn a_good_i_cannot_use_counts_as_what_it_fetches() {
+    let w = social_world();
+    let (water, club) = (good(&w.catalogue, "water"), good(&w.catalogue, "club"));
+    let mut o = observe(&w, A0);
+    o.needs[w.catalogue.need("water").unwrap().index()] = 0.1;
+    let mut holdings = vec![Qty::ZERO; w.catalogue.goods.len()];
+    holdings[club.index()] = Qty::units(1);
+    let mut beliefs = Beliefs::new(&w.catalogue, &w.settings);
+    assert_eq!(potential(&holdings, &o, &beliefs, &w.catalogue, &w.settings)[water.index()], 0.0, "with no ratio known, as nothing");
+    beliefs.ratio[club.index()][water.index()] = 2.0;
+    beliefs.acceptability[club.index()] = 0.5;
+    let p = potential(&holdings, &o, &beliefs, &w.catalogue, &w.settings);
+    assert!(near(p[water.index()], 1.0), "{p:?}");
+    assert_eq!(p[club.index()], 0.0);
+    // And the standing rises with it.
+    let mut b = brain(&w);
+    let before = b.standing(&o);
+    o.holdings[club.index()] = Qty::units(1);
+    assert_eq!(b.standing(&o), before);
+    b.beliefs = beliefs;
+    // By 0.2: the water it stands for would fill its thirst further, less the relief that drinking builds.
+    assert!(b.standing(&o) > before + 0.1, "{} -> {}", before, b.standing(&o));
+}
+
+#[test]
+fn a_swap_is_never_chained() {
+    let w = build_social_with(1, BrainKind::Random, |cat, sc, _| {
+        let (ice, water) = (cat.good("ice").unwrap(), cat.good("water").unwrap());
+        cat.recipes.push(RecipeDef { key: "melt".into(), minutes: 5, inputs: vec![(ice, Qty::units(1))], outputs: vec![(water, Qty::units(1))], at: None, power: 0.0 });
+        sc.known_recipes.push(cat.recipe("melt").unwrap());
+    })
+    .world;
+    let (water, club, ice) = (good(&w.catalogue, "water"), good(&w.catalogue, "club"), good(&w.catalogue, "ice"));
+    let mut o = observe(&w, A0);
+    o.needs[w.catalogue.need("water").unwrap().index()] = 0.1;
+    let mut holdings = vec![Qty::ZERO; w.catalogue.goods.len()];
+    holdings[club.index()] = Qty::units(1);
+    let mut beliefs = Beliefs::new(&w.catalogue, &w.settings);
+    beliefs.ratio[club.index()][ice.index()] = 5.0;
+    beliefs.acceptability[club.index()] = 1.0;
+    let p = potential(&holdings, &o, &beliefs, &w.catalogue, &w.settings);
+    assert!(p.iter().all(|x| *x == 0.0), "a swap into ice, to melt it then, is a chain: {p:?}");
+    // Ice itself still counts as the water it melts into.
+    holdings[ice.index()] = Qty::units(1);
+    assert!(near(potential(&holdings, &o, &beliefs, &w.catalogue, &w.settings)[water.index()], 0.8));
+}
+
+#[test]
+fn with_no_beliefs_nothing_changes() {
+    // The frozen station fixture, as stage 2 valued it: ice held with melt known, and plain goods.
+    let w = build_station_with(1, BrainKind::Random, |cat, sc, _| {
+        let (ice, water) = (cat.good("ice").unwrap(), cat.good("water").unwrap());
+        cat.recipes.push(RecipeDef { key: "melt".into(), minutes: 5, inputs: vec![(ice, Qty::units(1))], outputs: vec![(water, Qty::units(1))], at: None, power: 0.0 });
+        sc.known_recipes.push(cat.recipe("melt").unwrap());
+    })
+    .world;
+    let fresh = Beliefs::new(&w.catalogue, &w.settings);
+    let mut o = observe(&w, A0);
+    o.needs[0] = 0.1;
+    let mut holdings = o.holdings.clone();
+    holdings[good(&w.catalogue, "ice").index()] = Qty::units(2);
+    holdings[good(&w.catalogue, "nutrients").index()] = Qty::units(1);
+    let p = potential(&holdings, &o, &fresh, &w.catalogue, &w.settings);
+    assert!(near(p[good(&w.catalogue, "water").index()], 2.0 + 2.0 * 0.8), "{p:?}");
+    // One nutrient makes four plants, with two water; the two water in hand allow all of it.
+    assert!(near(p[good(&w.catalogue, "plants").index()], 2.0 + 4.0 * 0.8f64.powi(3)), "nutrients by way of the hydroponics: {p:?}");
+    // And a brain with fresh beliefs judges a state exactly as the plain function does.
+    o.holdings = holdings;
+    assert_eq!(brain(&w).standing(&o), standing_of(&o, &w.catalogue, &w.settings));
+}

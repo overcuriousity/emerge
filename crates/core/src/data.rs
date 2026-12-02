@@ -115,6 +115,14 @@ pub struct Settings {
     pub durable_horizon_days: f64,
     pub durable_share: f64,
     pub foresight_minutes: u32,
+    pub trust_prior: f64,
+    pub trust_gift: f64,
+    pub trust_kept: f64,
+    pub trust_broke: f64,
+    pub trust_took: f64,
+    pub trust_attacked: f64,
+    pub hearsay_share: f64,
+    pub belief_learning: f64,
 }
 
 pub fn parse_settings(text: &str) -> Result<Settings, DataError> {
@@ -175,6 +183,14 @@ pub fn validate_settings(s: &Settings) -> Result<(), DataError> {
         ("owned_value_share", s.owned_value_share),
         ("durable_horizon_days", s.durable_horizon_days),
         ("durable_share", s.durable_share),
+        ("trust_prior", s.trust_prior),
+        ("trust_gift", s.trust_gift),
+        ("trust_kept", s.trust_kept),
+        ("trust_broke", s.trust_broke),
+        ("trust_took", s.trust_took),
+        ("trust_attacked", s.trust_attacked),
+        ("hearsay_share", s.hearsay_share),
+        ("belief_learning", s.belief_learning),
     ];
     let weights = s.level_weights.iter().map(|w| ("level_weights", *w));
     for (name, value) in non_negative.into_iter().chain(weights) {

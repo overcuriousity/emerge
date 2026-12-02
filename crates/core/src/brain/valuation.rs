@@ -28,7 +28,7 @@ pub struct Route {
 /// goods are put in, the machine runs, the product is collected. A count of actions, not a tuning value.
 const PROCESS_STEPS: u32 = 3;
 
-/// What the agent believes about exchange. Nothing updates it yet; exchange arrives in stage 3.
+/// What the agent believes about exchange, learnt from the deals it made, saw and heard of.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Beliefs {
     /// Per good, 0 to 1: how readily the agent believes others accept it.
@@ -120,8 +120,12 @@ pub fn standing_units(needs: &[f64], units: &[f64], stress: f64, cat: &Catalogue
 /// A good that meets a need itself counts as itself. A good taken together with others in one
 /// step counts only as far as the scarcest partner in hand allows; a partner not in hand at all
 /// costs one more discount. A machine's process counts as three steps (put in, run, collect).
-pub fn potential(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<f64> {
-    let (mut units, tiers) = potential_tiers(holdings, obs, cat, s);
+///
+/// A good that does nothing itself may also count as what it is believed to fetch: its
+/// acceptability times the believed ratio into a good that meets a need. One lookup, never a
+/// chain: not into a good that would still have to be converted, and not after a conversion.
+pub fn potential(holdings: &[Qty], obs: &Observation, beliefs: &Beliefs, cat: &Catalogue, s: &Settings) -> Vec<f64> {
+    let (mut units, tiers) = potential_tiers_with(holdings, obs, Some(beliefs), cat, s, None);
     for (steps, converted) in tiers {
         let discount = s.chain_discount.powi(steps as i32);
         for (u, c) in units.iter_mut().zip(converted) {
@@ -135,7 +139,7 @@ pub fn potential(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Setti
 /// as it is; then, per number of steps away (fewest first), what the other goods in hand could
 /// become, in undiscounted units.
 pub fn potential_tiers(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) -> (Vec<f64>, Vec<(u32, Vec<f64>)>) {
-    potential_tiers_with(holdings, obs, cat, s, None)
+    potential_tiers_with(holdings, obs, None, cat, s, None)
 }
 
 /// Routes already worked out during one search, by the need levels and the goods in hand they
@@ -151,8 +155,10 @@ type RouteKey = (u64, Vec<u64>);
 /// The best route per good, shared between the memo and its users.
 type Routes = std::rc::Rc<Vec<Option<Route>>>;
 
-/// As [`potential_tiers`], looking routes up in `memo` first.
-pub fn potential_tiers_with(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> (Vec<f64>, Vec<(u32, Vec<f64>)>) {
+/// As [`potential_tiers`], with what the agent believes about exchange (none: nothing is believed
+/// to fetch anything), looking routes up in `memo` first. A good counted as what it fetches is in
+/// the tier of zero steps: its acceptability is its discount.
+pub fn potential_tiers_with(holdings: &[Qty], obs: &Observation, beliefs: Option<&Beliefs>, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> (Vec<f64>, Vec<(u32, Vec<f64>)>) {
     let mut units: Vec<f64> = holdings.iter().map(|q| q.as_f64()).collect();
     let mut tiers: Vec<(u32, Vec<f64>)> = Vec::new();
     let inert = |g: usize| cat.goods[g].effects.is_empty();
@@ -167,13 +173,13 @@ pub fn potential_tiers_with(holdings: &[Qty], obs: &Observation, cat: &Catalogue
             match memo.known.get(&key) {
                 Some(found) => std::rc::Rc::clone(found),
                 None => {
-                    let found = std::rc::Rc::new(routes(holdings, obs, cat, s));
+                    let found = std::rc::Rc::new(routes(holdings, obs, beliefs, cat, s));
                     memo.known.insert(key, std::rc::Rc::clone(&found));
                     found
                 }
             }
         }
-        _ => std::rc::Rc::new(routes(holdings, obs, cat, s)),
+        _ => std::rc::Rc::new(routes(holdings, obs, beliefs, cat, s)),
     };
     for (g, held) in holdings.iter().enumerate() {
         if *held == Qty::ZERO || !inert(g) {
@@ -242,7 +248,7 @@ type Conversion<'a> = (&'a [(GoodId, Qty)], &'a [(GoodId, Qty)], u32);
 
 /// Per good, the best route to a consumable, working backwards from the consumables for at most
 /// `chain_max_steps` conversions. Routes are compared by how much dissatisfaction they would remove now.
-fn routes(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) -> Vec<Option<Route>> {
+fn routes(holdings: &[Qty], obs: &Observation, beliefs: Option<&Beliefs>, cat: &Catalogue, s: &Settings) -> Vec<Option<Route>> {
     let n = cat.goods.len();
     // Every conversion the agent knows of: recipes it knows, processes of machines it sees.
     let mut conversions: Vec<Conversion> = Vec::new();
@@ -306,6 +312,22 @@ fn routes(holdings: &[Qty], obs: &Observation, cat: &Catalogue, s: &Settings) ->
         for (slot, better) in best.iter_mut().zip(found.iter_mut()) {
             if let Some(route) = better.take() {
                 *slot = Some(route);
+            }
+        }
+    }
+    // What a good is believed to fetch: one swap straight into a good that meets a need. Added
+    // last, so that nothing is built on it, and only for goods that do nothing themselves.
+    if let Some(beliefs) = beliefs {
+        for (x, slot) in best.iter_mut().enumerate() {
+            if !cat.goods[x].effects.is_empty() {
+                continue;
+            }
+            for y in (0..n).filter(|y| !cat.goods[*y].effects.is_empty()) {
+                let factor = beliefs.acceptability.get(x).copied().unwrap_or(0.0) * beliefs.ratio.get(x).and_then(|row| row.get(y)).copied().unwrap_or(0.0);
+                let score = factor * worth[y];
+                if factor > 0.0 && slot.as_ref().is_none_or(|r| score > r.score) {
+                    *slot = Some(Route { to: GoodId(y as u16), factor, ratio: factor, steps: 0, partners: Vec::new(), score });
+                }
             }
         }
     }
@@ -406,35 +428,9 @@ pub fn use_value(good: GoodId, needs: &[f64], cat: &Catalogue, s: &Settings) -> 
     (dissatisfaction(needs, cat, s) - dissatisfaction(&after, cat, s)).max(0.0)
 }
 
-/// What the good is believed to fetch: one lookup into the best thing it can be swapped for,
-/// scaled by how readily it is accepted. Deliberately not a chain of swaps.
-pub fn exchange_value(good: GoodId, needs: &[f64], beliefs: &Beliefs, cat: &Catalogue, s: &Settings) -> f64 {
-    let best = beliefs.ratio[good.index()]
-        .iter()
-        .enumerate()
-        .filter(|(other, ratio)| *other != good.index() && **ratio > 0.0)
-        .map(|(other, ratio)| ratio * use_value(GoodId(other as u16), needs, cat, s))
-        .fold(0.0, f64::max);
-    beliefs.acceptability[good.index()] * best
-}
-
-pub fn good_value(good: GoodId, needs: &[f64], beliefs: &Beliefs, cat: &Catalogue, s: &Settings) -> f64 {
-    use_value(good, needs, cat, s).max(exchange_value(good, needs, beliefs, cat, s))
-}
-
-/// Everything the agent holds, at its own valuation.
-pub fn wealth(obs: &Observation, beliefs: &Beliefs, cat: &Catalogue, s: &Settings) -> f64 {
-    obs.holdings
-        .iter()
-        .enumerate()
-        .map(|(g, held)| held.as_f64() * good_value(GoodId(g as u16), &obs.needs, beliefs, cat, s))
-        .sum()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::observe;
     use crate::testkit::*;
     use crate::units::*;
 
@@ -536,26 +532,5 @@ mod tests {
         let (cat, s) = (catalogue(), settings());
         let n = [1.0, 0.5, 1.0, 1.0, 0.5];
         assert!(use_value(MEAL, &n, &cat, &s) > use_value(PLANTS, &n, &cat, &s));
-    }
-
-    #[test]
-    fn exchange_value_is_one_lookup_scaled_by_acceptability() {
-        let (cat, s) = (catalogue(), settings());
-        let n = [0.2, 1.0, 1.0, 1.0, 1.0];
-        let mut b = Beliefs::new(&cat, &s);
-        assert!(near(exchange_value(PLANTS, &n, &b, &cat, &s), 0.0));
-        b.ratio[PLANTS.index()][WATER.index()] = 2.0;
-        b.acceptability[PLANTS.index()] = 0.5;
-        assert!(near(exchange_value(PLANTS, &n, &b, &cat, &s), 0.5 * 2.0 * use_value(WATER, &n, &cat, &s)));
-        assert!(near(good_value(PLANTS, &n, &b, &cat, &s), exchange_value(PLANTS, &n, &b, &cat, &s)));
-    }
-
-    #[test]
-    fn wealth_sums_holdings_at_their_value() {
-        let (cat, s) = (catalogue(), settings());
-        let mut o = observe(&world(1), AgentId(0));
-        o.needs = vec![0.2, 1.0, 1.0, 1.0, 1.0];
-        let b = Beliefs::new(&cat, &s);
-        assert!(near(wealth(&o, &b, &cat, &s), 2.0 * use_value(WATER, &o.needs, &cat, &s)));
     }
 }

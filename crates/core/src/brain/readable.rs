@@ -38,18 +38,18 @@ pub struct Scored {
 
 /// How well off the agent judges itself in a state: needs, and part of what its goods could become.
 pub fn standing_of(o: &Observation, cat: &Catalogue, s: &Settings) -> f64 {
-    standing_with(o, cat, s, None)
+    standing_with(o, None, cat, s, None)
 }
 
 /// As [`standing_of`], with a memo of routes shared by the forecasts of one search.
-fn standing_with(o: &Observation, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> f64 {
+fn standing_with(o: &Observation, beliefs: Option<&Beliefs>, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> f64 {
     // What it holds, and what it has elsewhere: its own goods in things it sees, and its machines.
     let standing = if s.owned_value_share > 0.0 || s.durable_share > 0.0 {
         let having: Vec<Qty> = o.holdings.iter().zip(estate(o, cat, s)).map(|(held, more)| held.saturating_add(Qty::from_f64(more))).collect();
-        let (direct, tiers) = potential_tiers_with(&having, o, cat, s, memo);
+        let (direct, tiers) = potential_tiers_with(&having, o, beliefs, cat, s, memo);
         standing_tiers(&o.needs, &direct, &tiers, o.stress, cat, s)
     } else {
-        let (direct, tiers) = potential_tiers_with(&o.holdings, o, cat, s, memo);
+        let (direct, tiers) = potential_tiers_with(&o.holdings, o, beliefs, cat, s, memo);
         standing_tiers(&o.needs, &direct, &tiers, o.stress, cat, s)
     };
     // Health counts like a need: what is lost of it, raised to the urgency exponent.
@@ -59,27 +59,27 @@ fn standing_with(o: &Observation, cat: &Catalogue, s: &Settings, memo: Option<&m
 /// How a state looks to the agent: how well off it would be after doing nothing more for
 /// `foresight_minutes` from it. What a step sets going (a machine fed, a room left) then counts
 /// for the step. With no foresight, the state as it stands.
-fn outlook(o: &Observation, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> f64 {
+fn outlook(o: &Observation, beliefs: Option<&Beliefs>, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> f64 {
     if s.foresight_minutes == 0 {
-        return standing_with(o, cat, s, memo);
+        return standing_with(o, beliefs, cat, s, memo);
     }
-    standing_with(&forecast(o, &Action::Wait { minutes: s.foresight_minutes }, cat, s), cat, s, memo)
+    standing_with(&forecast(o, &Action::Wait { minutes: s.foresight_minutes }, cat, s), beliefs, cat, s, memo)
 }
 
 /// What one step gained: how much better off `next` is than having done nothing for the same time
 /// since `prev` (needs drained, and whatever else time does: the air breathed, food spoiled, a
 /// fouled room), so that only the step's own effect counts. `next_standing` is `standing_of(next)`.
-fn step_gain(prev: &Observation, next: &Observation, next_standing: f64, cat: &Catalogue, s: &Settings) -> f64 {
-    next_standing - idle_standing(prev, next.now.0.saturating_sub(prev.now.0), cat, s, None)
+fn step_gain(prev: &Observation, next: &Observation, next_standing: f64, beliefs: Option<&Beliefs>, cat: &Catalogue, s: &Settings) -> f64 {
+    next_standing - idle_standing(prev, next.now.0.saturating_sub(prev.now.0), beliefs, cat, s, None)
 }
 
 /// How well off the agent would be after doing nothing for `minutes` from `prev`.
-fn idle_standing(prev: &Observation, minutes: u64, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> f64 {
+fn idle_standing(prev: &Observation, minutes: u64, beliefs: Option<&Beliefs>, cat: &Catalogue, s: &Settings, memo: Option<&mut RouteMemo>) -> f64 {
     if minutes == 0 {
-        return outlook(prev, cat, s, memo);
+        return outlook(prev, beliefs, cat, s, memo);
     }
     let idle = forecast(prev, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s);
-    outlook(&idle, cat, s, memo)
+    outlook(&idle, beliefs, cat, s, memo)
 }
 
 /// The gain per minute along a sequence of states, one per step and the last after it: each step
@@ -87,12 +87,17 @@ fn idle_standing(prev: &Observation, minutes: u64, cat: &Catalogue, s: &Settings
 /// whole long plan against idling for its whole length would favour long plans, since needs weigh
 /// by their emptiness squared and a long idle empties them far.
 pub fn rate_along(states: &[Observation], cat: &Catalogue, s: &Settings) -> f64 {
+    rate_along_with(states, None, cat, s)
+}
+
+/// As [`rate_along`], judged with what the agent believes about exchange.
+pub fn rate_along_with(states: &[Observation], beliefs: Option<&Beliefs>, cat: &Catalogue, s: &Settings) -> f64 {
     let (Some(first), Some(last)) = (states.first(), states.last()) else { return 0.0 };
     let minutes = last.now.0.saturating_sub(first.now.0);
     if minutes == 0 {
         return 0.0;
     }
-    let gain: f64 = states.windows(2).map(|w| step_gain(&w[0], &w[1], outlook(&w[1], cat, s, None), cat, s)).sum();
+    let gain: f64 = states.windows(2).map(|w| step_gain(&w[0], &w[1], outlook(&w[1], beliefs, cat, s, None), beliefs, cat, s)).sum();
     gain / minutes as f64
 }
 
@@ -119,11 +124,16 @@ fn states_along(actions: &[Action], obs: &Observation, candidates: &[Action], ca
 /// ride along with a good one, since the agent's error is applied to a plan as a whole; this
 /// compares a plan with its own parts without that error. Does nothing while `worth_doing_rate`
 /// is zero.
-pub fn without_idle_steps(mut actions: Vec<Action>, obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings) -> Vec<Action> {
+pub fn without_idle_steps(actions: Vec<Action>, obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings) -> Vec<Action> {
+    without_idle_steps_with(actions, obs, candidates, None, cat, s)
+}
+
+/// As [`without_idle_steps`], judged with what the agent believes about exchange.
+pub fn without_idle_steps_with(mut actions: Vec<Action>, obs: &Observation, candidates: &[Action], beliefs: Option<&Beliefs>, cat: &Catalogue, s: &Settings) -> Vec<Action> {
     if s.worth_doing_rate <= 0.0 {
         return actions;
     }
-    let rate = |plan: &[Action]| states_along(plan, obs, candidates, cat, s).map(|states| rate_along(&states, cat, s));
+    let rate = |plan: &[Action]| states_along(plan, obs, candidates, cat, s).map(|states| rate_along_with(&states, beliefs, cat, s));
     let Some(mut best) = rate(&actions) else { return actions };
     let mut i = 0;
     while actions.len() > 1 && i < actions.len() {
@@ -159,6 +169,12 @@ struct Node {
 /// Each estimate is blurred by the agent's error. Never empty: with nothing else to do,
 /// the answer is to wait, at rate zero.
 pub fn search(obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings, rng: &mut SimRng) -> Vec<Scored> {
+    search_with(obs, candidates, cat, s, rng, None, &|_, _| 0.0)
+}
+
+/// As [`search`], judged with what the agent believes about exchange, and with a cost the brain
+/// puts on a step beyond what its forecast shows (taken from the step's gain).
+pub fn search_with(obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings, rng: &mut SimRng, beliefs: Option<&Beliefs>, extra_cost: &dyn Fn(&Observation, &Action) -> f64) -> Vec<Scored> {
     let depth = search_depth(obs.traits.iq, s);
     let width = search_width(obs.traits.iq, s);
     // An agent whose IQ is not a number gets the largest error rather than a crash.
@@ -179,15 +195,15 @@ pub fn search(obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Set
             let baseline = match idle.iter().find(|(m, _)| *m == minutes) {
                 Some((_, standing)) => *standing,
                 None => {
-                    let standing = idle_standing(state, minutes, cat, s, Some(&mut memo));
+                    let standing = idle_standing(state, minutes, beliefs, cat, s, Some(&mut memo));
                     idle.push((minutes, standing));
                     standing
                 }
             };
-            let step_gain = outlook(&next, cat, s, Some(&mut memo)) - baseline;
+            let step_gain = outlook(&next, beliefs, cat, s, Some(&mut memo)) - baseline - extra_cost(state, step);
             // A step that leaves exactly what idling would is waiting by another name, and waiting
             // is not searched: idling first makes whatever follows score better, for nothing.
-            if s.worth_doing_rate > 0.0 && step_gain == 0.0 && minutes > 0 && next == forecast(state, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s) {
+            if s.worth_doing_rate > 0.0 && step_gain == 0.0 && minutes > 0 && extra_cost(state, step) == 0.0 && next == forecast(state, &Action::Wait { minutes: minutes.min(u32::MAX as u64) as u32 }, cat, s) {
                 continue;
             }
             let gain = gain_so_far + step_gain;
@@ -381,6 +397,15 @@ pub struct ReadableBrain {
     /// When it was given them.
     #[serde(default)]
     pub untried_since: Minutes,
+    /// How far it trusts each agent it has had to do with.
+    #[serde(default)]
+    pub trust: crate::brain::social::Trust,
+    /// The facts it has already folded into trust and beliefs, oldest first, at most `max_facts`.
+    #[serde(default)]
+    pub absorbed: Vec<crate::knowledge::FactId>,
+    /// The offer it made last, and to whom, until it hears what came of it.
+    #[serde(default)]
+    pub last_offer: Option<(crate::units::AgentId, Vec<crate::agreement::Term>)>,
     catalogue: Catalogue,
     settings: Settings,
 }
@@ -396,9 +421,21 @@ impl ReadableBrain {
             object_kinds: Vec::new(),
             untried: 0,
             untried_since: Minutes(0),
+            trust: Default::default(),
+            absorbed: Vec::new(),
+            last_offer: None,
             catalogue: cat.clone(),
             settings: s.clone(),
         }
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// How well off it judges itself in a state, with what it believes about exchange.
+    pub fn standing(&self, o: &Observation) -> f64 {
+        standing_with(o, Some(&self.beliefs), &self.catalogue, &self.settings, None)
     }
 
     /// Whether this brain was built for the given catalogue and settings.
@@ -543,6 +580,7 @@ impl Brain for ReadableBrain {
         // A routine naming an object out of sight is moved to the nearest one of its kind in view.
         self.learn_objects(obs);
         self.fade_untried(obs.now);
+        self.absorb(obs);
         for r in &mut self.routines {
             r.actions = rebind(&r.actions, obs, &self.object_kinds);
         }
@@ -561,7 +599,8 @@ impl Brain for ReadableBrain {
         // A remembered routine counts only if every step can be done and it is expected to gain
         // something now. What it earned in the past says nothing if the need it served is met.
         // A move worth nothing is not made: a routine counts only if it is expected to gain more than that.
-        let can_do = |r: &Routine| expected_rate(&r.actions, obs, candidates, &self.catalogue, s).is_some_and(|rate| rate > s.worth_doing_rate);
+        let beliefs = Some(&self.beliefs);
+        let can_do = |r: &Routine| expected_rate_with(&r.actions, obs, candidates, beliefs, &self.catalogue, s).is_some_and(|rate| rate > s.worth_doing_rate);
         let pressed = self.pressing(obs).iter().any(|p| *p);
         if let Some(habit) = self.last.and_then(|i| self.routines.get(i))
             && !pressed
@@ -574,7 +613,7 @@ impl Brain for ReadableBrain {
         }
 
         // Otherwise look: what a fresh search finds, against what is already known to work.
-        let found = search(obs, candidates, &self.catalogue, s, rng).swap_remove(0);
+        let found = search_with(obs, candidates, &self.catalogue, s, rng, beliefs, &|_, _| 0.0).swap_remove(0);
         let known = self.routines.iter().filter(|r| can_do(r)).max_by(|a, b| a.mean_rate.total_cmp(&b.mean_rate));
         // Nothing found or remembered is better than doing nothing: do nothing.
         let best = known.map_or(found.rate, |r| r.mean_rate.max(found.rate));
@@ -591,19 +630,19 @@ impl Brain for ReadableBrain {
             }
             _ => {
                 self.made.searched += 1;
-                Choice::Plan(without_idle_steps(found.actions, obs, candidates, &self.catalogue, s))
+                Choice::Plan(without_idle_steps_with(found.actions, obs, candidates, beliefs, &self.catalogue, s))
             }
         }
     }
 
     fn feedback(&mut self, before: &Observation, after: &Observation, done: &[Action], completed: bool) {
-        let rate = rate_between(before, after, &self.catalogue, &self.settings);
+        let rate = rate_along_with(&[before.clone(), after.clone()], Some(&self.beliefs), &self.catalogue, &self.settings);
         self.learn(rate, done, completed);
     }
 
     /// Learns from the states before each step and after the last, each step measured on its own.
     fn feedback_steps(&mut self, states: &[Observation], done: &[Action], completed: bool) {
-        let rate = rate_along(states, &self.catalogue, &self.settings);
+        let rate = rate_along_with(states, Some(&self.beliefs), &self.catalogue, &self.settings);
         self.learn(rate, done, completed);
     }
 
@@ -612,6 +651,11 @@ impl Brain for ReadableBrain {
     fn carry_on(&mut self, start: &Observation, now: &Observation) -> bool {
         let (before, after) = (self.pressing(start), self.pressing(now));
         !before.iter().zip(&after).any(|(was, is)| *is && !*was)
+    }
+
+    /// What it thinks of another is its trust in them.
+    fn regard(&self, other: crate::units::AgentId) -> f64 {
+        self.trust.get(other, &self.settings)
     }
 }
 
@@ -672,6 +716,11 @@ pub fn rebind(actions: &[Action], obs: &Observation, kinds: &[(ObjectId, ObjectT
 /// What the agent expects the sequence to gain per minute if started now, or nothing if,
 /// as far as it can foresee, some step cannot be done.
 pub fn expected_rate(actions: &[Action], obs: &Observation, candidates: &[Action], cat: &Catalogue, s: &Settings) -> Option<f64> {
+    expected_rate_with(actions, obs, candidates, None, cat, s)
+}
+
+/// As [`expected_rate`], judged with what the agent believes about exchange.
+pub fn expected_rate_with(actions: &[Action], obs: &Observation, candidates: &[Action], beliefs: Option<&Beliefs>, cat: &Catalogue, s: &Settings) -> Option<f64> {
     let (first, rest) = actions.split_first()?;
     if !candidates.contains(first) {
         return None;
@@ -685,7 +734,7 @@ pub fn expected_rate(actions: &[Action], obs: &Observation, candidates: &[Action
         let next = forecast(state, step, cat, s);
         states.push(next);
     }
-    Some(rate_along(&states, cat, s))
+    Some(rate_along_with(&states, beliefs, cat, s))
 }
 
 #[cfg(test)]

@@ -149,3 +149,15 @@ durable_share = 0.05
 # agent, so that what a step does for later (air from water put in now) counts for the step.
 # Zero judges each state as it stands.
 foresight_minutes = 480
+
+# Trust in another agent, 0 to 1: what a brain assumes of a stranger, and how far each thing done
+# to it moves it. What was done to others, or was only told, counts hearsay_share of that.
+trust_prior = 0.5
+trust_gift = 0.05
+trust_kept = 0.1
+trust_broke = 0.3
+trust_took = 0.3
+trust_attacked = 0.6
+hearsay_share = 0.3
+# How far one deal moves a believed ratio or the acceptability of a good.
+belief_learning = 0.2
