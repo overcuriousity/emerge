@@ -510,3 +510,30 @@ fn a_scenario_can_say_who_comes_later() {
     assert!(with("limit = 9\ncheck_days = 30\nspare_food_days = 5.0\nendowment = [{ good = \"gold\", qty = 2.0 }]\nat = { x = 6, y = 5 }").is_err());
     assert!(with("limit = 9\ncheck_days = 30\nspare_food_days = 5.0\nat = { x = 6, y = 5 }\nevery = 3").is_err());
 }
+
+/// Traced in stage 3: people died of thirst while 400 units of water lay in the common store,
+/// because the two nearest shelves they knew of were other people's. An agent knows the nearest
+/// things of a kind that are its own or nobody's, and besides them the nearest of other people's.
+#[test]
+fn other_people_s_things_do_not_hide_the_common_ones() {
+    let sim = build_social_with(1, BrainKind::Random, |cat, sc, s| {
+        let shelf = cat.object("shelf").unwrap();
+        s.objects_per_type_seen = 1;
+        // Agent 0's shelf is the fixture's, in its room. Two more of agent 1's beside it, and a
+        // common one far off in the bottom room.
+        for (x, y, owner) in [(1, 2, Some(1)), (1, 3, Some(1)), (7, 5, None)] {
+            sc.objects.push(ObjectPlacement { kind: shelf, pos: at(x, y), owner, on: true, inputs: vec![], outputs: vec![], stored: vec![] });
+        }
+    });
+    let w = &sim.world;
+    let kind = w.catalogue.object("shelf").unwrap();
+    let shelves = |a: u32| -> Vec<Option<AgentId>> { w.visible_objects(AgentId(a)).into_iter().filter(|o| w.objects[o.index()].kind == kind).map(|o| w.objects[o.index()].owner).collect() };
+    // Agent 2 stands in the right room: the nearest of others' and the common one.
+    let seen = shelves(2);
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen.contains(&None) && seen.iter().any(|o| o.is_some()));
+    // Agent 0 knows its own shelf, and the nearest of agent 1's.
+    assert_eq!(shelves(0), [Some(A0), Some(A1)]);
+    let obs = observe(w, A2);
+    assert_eq!(obs.objects.iter().filter(|v| v.kind == kind).count(), 2);
+}

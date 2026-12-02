@@ -658,25 +658,29 @@ impl World {
     }
 
     /// The objects an agent knows of, with the length of the path to each: per object type, the
-    /// `objects_per_type_seen` nearest it can reach, whoever owns them, by path length, ties by ID.
-    /// Listed by ID. Both what a brain is shown and what it is offered are drawn from this.
+    /// `objects_per_type_seen` nearest it can reach that are its own or nobody's, and as many of
+    /// the nearest that are someone else's, by path length, ties by ID. (Counting them together
+    /// hid the common store behind other people's shelves: traced in stage 3, people died of
+    /// thirst not knowing of 400 units of water.) Listed by ID. Both what a brain is shown and
+    /// what it is offered are drawn from this.
     pub fn visible_objects_with_distance(&self, a: AgentId) -> Vec<(ObjectId, u32)> {
         if self.objects.is_empty() {
             return Vec::new();
         }
         let table = self.station.distances(self.agents[a.index()].pos);
-        let mut near: Vec<(u16, u32, ObjectId)> = self
+        // Sorted by type, then whether it is another's, then distance, then ID.
+        let mut near: Vec<(u16, bool, u32, ObjectId)> = self
             .objects
             .iter()
-            .filter_map(|o| self.station.distance_in(&table, o.pos).map(|d| (o.kind.0, d, o.id)))
+            .filter_map(|o| self.station.distance_in(&table, o.pos).map(|d| (o.kind.0, o.owner.is_some_and(|owner| owner != a), d, o.id)))
             .collect();
         near.sort();
         let mut out = Vec::new();
         let mut taken = 0;
-        let mut kind = None;
-        for (k, d, id) in near {
-            if kind != Some(k) {
-                kind = Some(k);
+        let mut group = None;
+        for (k, others, d, id) in near {
+            if group != Some((k, others)) {
+                group = Some((k, others));
                 taken = 0;
             }
             if taken < self.settings.objects_per_type_seen {
