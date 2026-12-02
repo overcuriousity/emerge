@@ -1,0 +1,91 @@
+# The isolated air-payment experiment (spec section 5, "Air is tested early"; stage 3, Task 10).
+# Air reaches everyone and cannot be withheld: do contributions hold up under social pressure alone?
+#
+# Twelve agents; agent 0 owns the air machine and its panel. Water and food are plentiful and
+# nobody's, so that survival does not depend on anything but the air. Each of the others has
+# agreed to give agent 0 a quarter of a unit of water a day, with nothing owed in return.
+catalogue = "data/station-catalogue.toml"
+
+agents = 12
+start_fill = 0.8
+known_recipes = ["cook", "melt"]
+endowment = [{ good = "water", qty = 2.0 }, { good = "plants", qty = 2.0 }]
+# About five days of breathing.
+air = [{ good = "oxygen", qty = 12.0 }]
+agent_start = [{ x = 1, y = 1 }, { x = 1, y = 5 }, { x = 2, y = 5 }, { x = 3, y = 5 }, { x = 4, y = 5 }, { x = 5, y = 5 }, { x = 6, y = 5 }, { x = 7, y = 5 }, { x = 8, y = 5 }, { x = 9, y = 5 }, { x = 10, y = 5 }, { x = 11, y = 5 }]
+map = '''
+###############
+#......#......#
+#......#......#
+#......#......#
+###D######D####
+#.............#
+#.............#
+###############
+'''
+
+# The machine room is agent 0's.
+[[room]]
+at = { x = 1, y = 1 }
+owner = 0
+
+[[object]]
+kind = "electrolyser"
+pos = { x = 3, y = 1 }
+owner = 0
+
+[[object]]
+kind = "solar_panel"
+pos = { x = 5, y = 1 }
+owner = 0
+
+[[object]]
+kind = "shelf"
+pos = { x = 7, y = 6 }
+stored = [{ good = "water", qty = 6000.0 }, { good = "plants", qty = 6000.0 }]
+
+[[object]]
+kind = "bed"
+pos = { x = 9, y = 1 }
+
+[[object]]
+kind = "bed"
+pos = { x = 11, y = 1 }
+
+[[object]]
+kind = "toilet"
+pos = { x = 13, y = 6 }
+
+# Keep the air: water from the shelf into the air machine.
+[[routine]]
+agents = [0]
+prior_rate = 0.01
+steps = [{ take = "water", from = "shelf" }, { put = "water", into = "electrolyser" }]
+
+# Drink and eat from the shelf.
+[[routine]]
+agents = "all"
+prior_rate = 0.01
+steps = [{ take = "water", from = "shelf" }, { consume = "water" }]
+
+[[routine]]
+agents = "all"
+prior_rate = 0.01
+steps = [{ take = "plants", from = "shelf" }, { consume = "plants" }]
+
+[[routine]]
+agents = "all"
+prior_rate = 0.01
+steps = [{ rest_at = "bed", minutes = 480 }]
+
+# Everyone's contribution for the air: a quarter of a unit of water a day to agent 0.
+[[agreement]]
+a = "all"
+b = 0
+[[agreement.term]]
+by = "a"
+perform = "give"
+good = "water"
+qty = 0.25
+toward = "b"
+every_minutes = 1440

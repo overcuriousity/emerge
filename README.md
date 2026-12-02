@@ -135,6 +135,49 @@ Use `--release`: the acceptance tests simulate several years and are very slow o
 
 ## Measured
 
+### Stage 3, Task 10: does paying for air hold?
+
+`scenarios/air.toml`: twelve agents, food and water for years on a common shelf, one air machine
+and its panel owned by agent 0, five days of oxygen, and eleven agreements "a quarter of a unit of
+water a day to agent 0, nothing owed in return". Run with
+`cargo test --release --test air_experiment -- --ignored --nocapture` (seeds 1 to 5, two years).
+
+The rule for judging it was fixed before the run: contributions hold if on at least 4 of 5 seeds
+the share kept in year 2 is at least 0.5 and nobody died of the air.
+
+**By that rule they do not hold. But the run does not answer the question it was built for:**
+nobody lives to year 2, and they do not die of unpaid contributions.
+
+| seed | alive after year 1 | contributions kept / broken (share kept) | deaths | attacks |
+|---|---|---|---|---|
+| 1 | 0 of 12 | 122 / 47 (0.72) | air 12 | 102 |
+| 2 | 0 of 12 | 63 / 21 (0.75) | air 12 | 47 |
+| 3 | 0 of 12 | 59 / 12 (0.83) | hunger 11, thirst 1 | 116 |
+| 4 | 0 of 12 | 46 / 12 (0.79) | air 12 | 45 |
+| 5 | 0 of 12 | 48 / 13 (0.79) | air 11, killed 1 | 93 |
+
+Measured: the table. From the number of contributions that fell due, the colonies lasted roughly 5
+to 15 days (inferred, not counted). While they lived, 72 to 83 percent of what was owed was given.
+Trust in the worst and the best payer could not be compared: nobody was left to hold it.
+
+What was traced (seed 1, one commit later, with belonging and security in the catalogue; same
+outcome): the machine got no water for two days, and on day 3 one agent switched the solar panel
+off as a random experiment. It stayed off for two and a half days, the machine could not run, and
+the oxygen was gone on day 5. In the last hours several agents switch the panel and the machine on
+and off; it is too late. On seed 3 it is the same over twelve days, with the machine switched on
+and off by six different agents. So the cause is that the machine is not kept running, by its
+owner or anyone: a switch thrown at random is not thrown back until the air is nearly gone (the
+brain looks eight hours ahead, `foresight_minutes`), and the owner feeds the machine rarely.
+Whether people would go on paying an owner who does keep the air is still open.
+
+**A defect found by this run, and fixed before the numbers above.** In the first run all twelve
+were killed by one another within weeks on every seed (75 to 89 attacks). Traced: the search
+multiplied each estimate by (1 + error); for an agent of IQ 74 the error is below -1 about one time
+in 25, which turned the sign, so the worst option on the list (an attack, weighed at its harm) came
+out best. The error now misjudges how much, never whether (`noise_keeps_sign`; off in the frozen
+test settings, whose stage 1 history is pinned). It had been there since stage 1 and will have
+coloured stage 2's runs too: goods set down for nothing, switches thrown for nothing.
+
 ### Stage 3, Task 1: the station's water, and why the founders still die
 
 Status: Task 1's stop rule was reached and put to the owner (Dec 2, 2026). The thresholds are unchanged and not met; the three survival tests are ignored until Task 11 tests survival again. The owner decided:
