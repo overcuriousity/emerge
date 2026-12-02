@@ -71,6 +71,19 @@ pub fn at(x: u16, y: u16) -> Pos {
     Pos { x, y }
 }
 
+/// Keeps the events and drops the decisions: a long run's decision records do not fit in memory.
+#[derive(Default)]
+pub struct EventSink {
+    pub events: Vec<Event>,
+}
+
+impl Sink for EventSink {
+    fn event(&mut self, e: &Event) {
+        self.events.push(e.clone());
+    }
+    fn decision(&mut self, _: &DecisionRecord) {}
+}
+
 /// The shipped station: settings, its catalogue and the founders scenario. Acceptance tests only.
 pub const SHIPPED_STATION_CATALOGUE: &str = include_str!("../../../../data/station-catalogue.toml");
 pub const SHIPPED_STATION: &str = include_str!("../../../../scenarios/station.toml");

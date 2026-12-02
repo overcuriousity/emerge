@@ -45,7 +45,7 @@ fn the_grid_stays_up() {
     let capacity: f64 = sim.world.objects.iter().filter(|o| o.on).map(|o| power(o, true)).sum();
     let demand: f64 = sim.world.objects.iter().map(|o| power(o, false)).sum();
     assert!(capacity >= demand, "the panels give {capacity}, the machines ask {demand}");
-    let mut v = VecSink::default();
+    let mut v = EventSink::default();
     sim.run_until(Minutes(60 * DAY), &mut v);
     for e in &v.events {
         if let EventKind::Infra(InfraEvent::GridDown { demand, supply }) = e.kind {
@@ -69,7 +69,7 @@ fn the_air_holds() {
 #[test]
 fn people_use_the_station() {
     let mut sim = build_shipped_station(1, BrainKind::Readable);
-    let mut v = VecSink::default();
+    let mut v = EventSink::default();
     sim.run_until(Minutes(365 * DAY), &mut v);
     let mut sum = Summary::default();
     for e in &v.events {
