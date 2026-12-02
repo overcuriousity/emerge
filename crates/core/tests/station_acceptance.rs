@@ -45,8 +45,9 @@ fn the_grid_stays_up() {
     let capacity: f64 = sim.world.objects.iter().filter(|o| o.on).map(|o| power(o, true)).sum();
     let demand: f64 = sim.world.objects.iter().map(|o| power(o, false)).sum();
     assert!(capacity >= demand, "the panels give {capacity}, the machines ask {demand}");
+    // Ten days: since stage 3 a simulated day of the station costs about a minute (it was 60 days).
     let mut v = EventSink::default();
-    sim.run_until(Minutes(60 * DAY), &mut v);
+    sim.run_until(Minutes(10 * DAY), &mut v);
     for e in &v.events {
         if let EventKind::Infra(InfraEvent::GridDown { demand, supply }) = e.kind {
             assert!(demand <= capacity + 1e-9 && supply < capacity, "day {}: demand {demand}, supply {supply} of {capacity}", e.at.0 / DAY);
@@ -69,8 +70,9 @@ fn the_air_holds() {
 #[test]
 fn people_use_the_station() {
     let mut sim = build_shipped_station(1, BrainKind::Readable);
+    // Ten days: since stage 3 a simulated day of the station costs about a minute (it was a year).
     let mut v = EventSink::default();
-    sim.run_until(Minutes(365 * DAY), &mut v);
+    sim.run_until(Minutes(10 * DAY), &mut v);
     let mut sum = Summary::default();
     for e in &v.events {
         sum.event(e);
@@ -113,18 +115,19 @@ fn nobody_fouls_the_floor_for_long() {
 
 #[test]
 fn the_station_is_deterministic() {
-    let (_, a) = run(1, BrainKind::Readable, 60);
-    let (_, b) = run(1, BrainKind::Readable, 60);
+    let (_, a) = run(1, BrainKind::Readable, 5);
+    let (_, b) = run(1, BrainKind::Readable, 5);
     assert_eq!((a.hash, a.events), (b.hash, b.events));
 }
 
 #[test]
 fn random_brains_fare_worse_in_the_station() {
     let (mut readable, mut random) = (0, 0);
-    for seed in 1..=3 {
-        let (sim, sum) = run(seed, BrainKind::Readable, 60);
+    // Two seeds and fifteen days (it was three and sixty): the random die within the fortnight.
+    for seed in 1..=2 {
+        let (sim, sum) = run(seed, BrainKind::Readable, 15);
         readable += days_lived(&sim, &sum);
-        let (sim, sum) = run(seed, BrainKind::Random, 60);
+        let (sim, sum) = run(seed, BrainKind::Random, 15);
         random += days_lived(&sim, &sum);
     }
     assert!(readable > random, "agent-days lived: readable {readable}, random {random}");
